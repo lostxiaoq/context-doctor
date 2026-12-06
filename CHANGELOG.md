@@ -1,0 +1,37 @@
+# Changelog
+
+All notable changes to `context-doctor` are documented in this file.
+
+## [0.5.0] - 2026-12-06
+
+### Added
+- **Project MCP secret audit (`CD010`)**: Secret-safe detection of literal credentials inside project-level MCP configs (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.gemini/settings.json`), reporting only file path, server name, and key name without ever printing secret values.
+- **Built-in rule catalog (`context-doctor explain [CODE]`)**: Inspect all diagnostic rules (`CD001`–`CD010`) or get detailed remediation guides directly in the terminal.
+- **Native `pre-commit` hook (`.pre-commit-hooks.yaml`)**: Enforce context budgets and secret checks locally before committing changes to `CLAUDE.md`, `AGENTS.md`, skills, or `.mcp.json`.
+- **Documentation & Showcase**: Added `CONTRIBUTING.md`, `CHANGELOG.md`, and `assets/demo.svg`.
+
+## [0.4.0] - 2026-12-06
+
+### Added
+- Monorepo nested instruction discovery (`packages/*/CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) with pruned/bounded traversal, `--no-nested` opt-out, and diagnostic rule `CD009`.
+- SARIF 2.1.0 renderer (`--format sarif`) for GitHub Code Scanning.
+- Health badge generator (`context-doctor badge --format json|svg`).
+- PyPI Trusted Publishing OIDC workflow (`.github/workflows/publish.yml`).
+
+## [0.3.0] - 2026-12-06
+
+### Added
+- Reusable composite GitHub Action (`action.yml`) writing `$GITHUB_STEP_SUMMARY` and step outputs (`total-tokens`, `grade`, `health-score`).
+- Snapshot comparison (`context-doctor diff before.json after.json`) and read-only symlink planner (`context-doctor fix-plan`).
+- Repository-level TOML configuration (`.context-doctor.toml` / `[tool.context-doctor]`).
+
+## [0.2.0] - 2026-12-06
+
+### Added
+- Opt-in live stdio MCP JSON-RPC `tools/list` schema prober (`--probe-mcp`) and offline `--mcp-schema NAME=PATH`.
+- Aggregated duplicate cross-harness skill detection (`CD008`) and `--fail-on-warning`.
+
+## [0.1.0] - 2026-12-06
+
+### Added
+- Initial zero-dependency Python 3.10+ CLI and library auditing startup context overhead across Claude Code, Codex, Cursor, Gemini CLI, Copilot, Windsurf, Cline, and Antigravity (`CD001`–`CD007`).

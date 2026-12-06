@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections import defaultdict
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
 
 from context_doctor.models import ContextReport, Diagnostic, Severity
 
@@ -17,6 +20,79 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("AWS access key ID", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("Private key PEM block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
 )
+
+_SENSITIVE_KEY_RE = re.compile(
+    r"(?:api[_-]?key|token|secret|password|passwd|private[_-]?key|authorization|bearer|credential)",
+    re.IGNORECASE,
+)
+_PLACEHOLDER_RE = re.compile(
+    r"^(?:\$\{[^}]+\}|\$[A-Z_][A-Z0-9_]*|\{\{[^}]+\}\}|<[^>]+>|your[_-].*|changeme|replace[_-]?me|example.*|dummy.*|todo.*|\*+|x+)$",
+    re.IGNORECASE,
+)
+
+
+def _is_placeholder_value(val: str) -> bool:
+    stripped = val.strip()
+    if not stripped:
+        return True
+    # Strip leading "Bearer " / "Basic " / "Token " before checking placeholders
+    lowered = stripped.lower()
+    for prefix in ("bearer ", "basic ", "token "):
+        if lowered.startswith(prefix):
+            stripped = stripped[len(prefix) :].strip()
+            break
+    if not stripped:
+        return True
+    return bool(_PLACEHOLDER_RE.match(stripped))
+
+
+def _scan_mcp_config_for_secrets(real_path: Path) -> list[str]:
+    """Return redacted key-location labels for probable plaintext secrets in an MCP JSON file."""
+    try:
+        parsed = json.loads(real_path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(parsed, dict):
+        return []
+
+    findings: list[str] = []
+    for map_key in ("mcpServers", "servers"):
+        servers = parsed.get(map_key)
+        if not isinstance(servers, dict):
+            continue
+        for srv_name, cfg in servers.items():
+            if not isinstance(cfg, dict):
+                continue
+            for section in ("env", "headers"):
+                mapping: Any = cfg.get(section)
+                if not isinstance(mapping, dict):
+                    continue
+                for k, v in mapping.items():
+                    if not isinstance(v, str) or _is_placeholder_value(v):
+                        continue
+                    key_str = str(k)
+                    matched_pattern = any(p.search(v) for _, p in _SECRET_PATTERNS)
+                    sensitive_literal = (
+                        _SENSITIVE_KEY_RE.search(key_str) and len(v.strip()) >= 8
+                    )
+                    if matched_pattern or sensitive_literal:
+                        findings.append(f"{srv_name}.{section}.{key_str}")
+
+            url_val = cfg.get("url") or cfg.get("serverUrl") or cfg.get("httpUrl")
+            if isinstance(url_val, str) and url_val.strip():
+                url_str = url_val.strip()
+                parsed_url = urlparse(url_str)
+                if parsed_url.password and not _is_placeholder_value(parsed_url.password):
+                    findings.append(f"{srv_name}.url (embedded credentials)")
+                elif any(p.search(url_str) for _, p in _SECRET_PATTERNS):
+                    findings.append(f"{srv_name}.url (embedded token)")
+
+            args_val = cfg.get("args")
+            if isinstance(args_val, list):
+                for idx, arg in enumerate(args_val):
+                    if isinstance(arg, str) and any(p.search(arg) for _, p in _SECRET_PATTERNS):
+                        findings.append(f"{srv_name}.args[{idx}]")
+    return findings
 
 
 def _resolve_item_path(display_path: str, root_path: Path, home_path: Path) -> Path:
@@ -330,6 +406,34 @@ def analyze_report(
                     ),
                     path=item.path,
                     estimated_savings=max(0, item.tokens - 1_500),
+                )
+            )
+
+    # CD010: Plaintext secrets in project-scoped MCP configs (never scans global home files)
+    checked_mcp_paths: set[str] = set()
+    for srv in report.mcp_servers:
+        if srv.scope != "project" or srv.source_path in checked_mcp_paths:
+            continue
+        checked_mcp_paths.add(srv.source_path)
+        real_path = _resolve_item_path(srv.source_path, root, home)
+        secret_locs = _scan_mcp_config_for_secrets(real_path)
+        if secret_locs:
+            preview = ", ".join(secret_locs[:4])
+            more = f" (+{len(secret_locs) - 4} more)" if len(secret_locs) > 4 else ""
+            diagnostics.append(
+                Diagnostic(
+                    code="CD010",
+                    severity=Severity.ERROR,
+                    title="Possible plaintext secret in project MCP config",
+                    message=(
+                        f"{srv.source_path} appears to contain hardcoded credential(s) at: "
+                        f"{preview}{more}. Values are intentionally redacted."
+                    ),
+                    suggestion=(
+                        "Replace literal tokens with `${ENV_VAR}` placeholders or move secrets "
+                        "to user-global configs, and rotate any committed keys."
+                    ),
+                    path=srv.source_path,
                 )
             )
 

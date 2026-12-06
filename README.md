@@ -6,6 +6,8 @@
 
 **Find out why your AI coding agent burns 25,000+ tokens before you even type "hello".**
 
+![context-doctor terminal demo](assets/demo.svg)
+
 `context-doctor` is a zero-dependency, read-only CLI and Python library that audits the hidden **startup context tax** across AI coding agent setups — `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, Cursor `.mdc` rules, Copilot instructions, Agent Skills (`SKILL.md`), and MCP server configurations.
 
 ## Why?
@@ -24,11 +26,11 @@ This silently shrinks your usable context window, degrades instruction-following
 - **Multi-harness discovery** — Claude Code, Codex, Cursor (`.mdc` `alwaysApply` & `globs`-aware), Gemini CLI, GitHub Copilot, Windsurf, Cline, and Antigravity
 - **Startup vs. lazy-loaded separation** — distinguishes `SKILL.md` frontmatter (always loaded) from skill bodies (lazy loaded)
 - **Privacy & secret-safe by design** — read-only; never reads or prints MCP `env` values, auth headers, or URL credentials, and flags accidental plaintext API keys in instruction files by line number only (`CD007`)
-- **Actionable diagnostics (`CD001`–`CD009`)** — catches oversized files, MCP server sprawl, duplicate `CLAUDE.md`/`AGENTS.md` copies, bloated skill descriptions, pasted code blocks, plaintext keys, duplicate cross-harness skills, and oversized monorepo nested instructions
+- **Actionable diagnostics (`CD001`–`CD010`)** — catches oversized files, MCP server sprawl, duplicate `CLAUDE.md`/`AGENTS.md` copies, bloated skill descriptions, pasted code blocks, plaintext keys in instructions (`CD007`) and project `.mcp.json` (`CD010`), duplicate cross-harness skills, and oversized monorepo nested instructions
 - **Monorepo nested instruction discovery** — bounded, pruned discovery of subdirectory `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` files (tracked as lazy/on-demand context and audited by `CD009`; opt out with `--no-nested`)
 - **Opt-in live MCP probing (`--probe-mcp`) & offline schema measurement (`--mcp-schema`)** — measure exact `tools/list` JSON-RPC schema tokens and surface the heaviest tools per server
-- **Reusable GitHub Action (`uses: lostxiaoq/context-doctor@v0.4.0`)** — drop-in PR budget gate with native `$GITHUB_STEP_SUMMARY` Markdown reports and step outputs (`total-tokens`, `grade`, `health-score`)
-- **SARIF 2.1.0 (`--format sarif`) & README badges (`context-doctor badge`)** — upload `CD001`–`CD009` findings (including `CD007` secret leaks) to GitHub Code Scanning, and generate shields.io JSON or standalone SVG badges
+- **Reusable GitHub Action (`uses: lostxiaoq/context-doctor@v0.5.0`) & native `pre-commit` hook** — drop-in PR budget gate with `$GITHUB_STEP_SUMMARY` reports, step outputs, and local pre-commit protection
+- **SARIF 2.1.0 (`--format sarif`), README badges (`context-doctor badge`), & built-in rule docs (`context-doctor explain`)** — upload findings to GitHub Code Scanning, generate shields.io JSON/SVG badges, and inspect rule details in the terminal
 - **Before/after diff (`context-doctor diff`) & read-only dedup planner (`context-doctor fix-plan`)** — track token deltas across refactors and generate safe symlink commands to deduplicate instructions/skills
 - **Repo config (`.context-doctor.toml` / `[tool.context-doctor]`)** — configure `max_tokens`, `window_tokens`, `scan_nested`, `ignore_rules`, and `ignore_paths` once for your team
 
@@ -67,6 +69,10 @@ context-doctor diff before.json after.json --format markdown
 # Print read-only symlink commands to consolidate duplicate instructions/skills
 context-doctor fix-plan . --global
 
+# Inspect all diagnostic rules or get details for a specific rule code
+context-doctor explain
+context-doctor explain CD010
+
 # Print a ready-to-use GitHub Actions workflow
 context-doctor init-ci
 ```
@@ -75,10 +81,21 @@ context-doctor init-ci
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: lostxiaoq/context-doctor@v0.4.0
+- uses: lostxiaoq/context-doctor@v0.5.0
   with:
     max-tokens: 8000
     fail-on-error: true
+```
+
+### `pre-commit` Hook
+
+```yaml
+repos:
+  - repo: https://github.com/lostxiaoq/context-doctor
+    rev: v0.5.0
+    hooks:
+      - id: context-doctor
+        args: ["--max-tokens", "8000", "--fail-on-error"]
 ```
 
 ### Configuration (`.context-doctor.toml` or `pyproject.toml`)
@@ -113,6 +130,7 @@ pytest
 | `CD007` | Error | Possible plaintext API key / token inside an instruction file (value never printed) |
 | `CD008` | Warning | Duplicate skill (`SKILL.md`) installed across multiple harness directories |
 | `CD009` | Warning / Error | Nested monorepo instruction file (`packages/*/CLAUDE.md` etc.) exceeds 2,500 / 5,000 tokens |
+| `CD010` | Error | Possible plaintext secret hardcoded in a project MCP config (`.mcp.json`, etc.; value never printed) |
 
 ## Python Library API
 

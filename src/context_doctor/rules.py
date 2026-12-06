@@ -1,0 +1,201 @@
+"""Canonical metadata catalog for context-doctor diagnostic rules (CD001–CD010)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class RuleSpec:
+    """Documentation metadata for a single diagnostic rule."""
+
+    code: str
+    default_severity: str
+    title: str
+    summary: str
+    why: str
+    remediation: str
+
+
+RULE_CATALOG: tuple[RuleSpec, ...] = (
+    RuleSpec(
+        code="CD001",
+        default_severity="warning / error",
+        title="Oversized always-loaded instruction file",
+        summary=(
+            "Always-loaded instruction/rule file exceeds 2,500 (warning) or 5,000 (error) tokens."
+        ),
+        why=(
+            "Root instruction files (CLAUDE.md, AGENTS.md, GEMINI.md, .cursorrules) are injected "
+            "into every session before turn 1, reducing usable context and instruction adherence."
+        ),
+        remediation=(
+            "Keep root instructions concise (~1,000–2,000 tokens). Move deep reference docs into "
+            "linked files, path-scoped .mdc rules, or lazy-loaded SKILL.md skills."
+        ),
+    ),
+    RuleSpec(
+        code="CD002",
+        default_severity="warning / error",
+        title="Elevated or heavy startup context tax",
+        summary=(
+            "Total startup overhead exceeds 15k/30k tokens (or 7.5%/15% of the context window)."
+        ),
+        why=(
+            "Combined instructions, skill frontmatter, and MCP tool schemas quietly multiply "
+            "prompt-cache costs and trigger earlier compaction."
+        ),
+        remediation=(
+            "Run `context-doctor scan . --global` to identify the top contributors, disable unused "
+            "MCP servers, and trim redundant root instructions."
+        ),
+    ),
+    RuleSpec(
+        code="CD003",
+        default_severity="warning / error",
+        title="MCP server sprawl",
+        summary="6+ (warning) or 10+ (error) active MCP servers configured simultaneously.",
+        why=(
+            "Every enabled MCP server registers its full JSON tool schemas at session startup; "
+            "a single large server can consume 4,000–10,000 tokens."
+        ),
+        remediation=(
+            "Disable rarely used global MCP servers, scope project-specific servers to .mcp.json, "
+            "or enable tool allowlists / lazy tool loading where supported."
+        ),
+    ),
+    RuleSpec(
+        code="CD004",
+        default_severity="warning",
+        title="Duplicate instruction files",
+        summary="Two or more always-loaded instruction files share identical normalized content.",
+        why=(
+            "Copying CLAUDE.md into AGENTS.md and GEMINI.md doubles or triples startup tokens in "
+            "multi-harness environments and causes drift."
+        ),
+        remediation=(
+            "Run `context-doctor fix-plan` to generate read-only symlink commands pointing to one "
+            "canonical file (such as AGENTS.md)."
+        ),
+    ),
+    RuleSpec(
+        code="CD005",
+        default_severity="warning",
+        title="Verbose skill frontmatter descriptions",
+        summary="One or more SKILL.md files have a frontmatter `description` >= 120 tokens.",
+        why=(
+            "Skill bodies are lazy-loaded, but frontmatter descriptions are injected on every turn "
+            "even when the skill is never triggered."
+        ),
+        remediation=(
+            "Keep `description` to 1–2 concise trigger sentences (~30–60 tokens) and move detailed "
+            "steps into the Markdown body."
+        ),
+    ),
+    RuleSpec(
+        code="CD006",
+        default_severity="info",
+        title="Large fenced code blocks in startup instructions",
+        summary="An always-loaded instruction file embeds >= 80 lines inside fenced code blocks.",
+        why=(
+            "Long pasted code examples bloat every turn and frequently go stale compared to the "
+            "real source files in the repository."
+        ),
+        remediation=(
+            "Replace large inline snippets with a short pointer to the real file path or example."
+        ),
+    ),
+    RuleSpec(
+        code="CD007",
+        default_severity="error",
+        title="Possible plaintext secret in instruction file",
+        summary="An instruction/rule file matched a known API key, token, or private key pattern.",
+        why=(
+            "Credentials inside CLAUDE.md/AGENTS.md risk accidental git leaks and get transmitted "
+            "to LLM providers on every session start."
+        ),
+        remediation=(
+            "Remove the raw credential immediately, rotate the key, and reference environment "
+            "variables instead. context-doctor never prints matched secret values."
+        ),
+    ),
+    RuleSpec(
+        code="CD008",
+        default_severity="warning",
+        title="Duplicate skills installed in multiple locations",
+        summary="The same skill name or content appears across multiple harness skill directories.",
+        why=(
+            "Duplicate skills multiply startup frontmatter tokens and can cause conflicting tool "
+            "triggers across harnesses."
+        ),
+        remediation=(
+            "Keep one canonical skill directory and symlink it across harnesses "
+            "(`context-doctor fix-plan`)."
+        ),
+    ),
+    RuleSpec(
+        code="CD009",
+        default_severity="warning / error",
+        title="Large nested monorepo instruction file",
+        summary="A subdirectory CLAUDE.md/AGENTS.md/GEMINI.md exceeds 2,500 or 5,000 tokens.",
+        why=(
+            "While loaded on-demand, huge package-level instruction files suddenly consume a large "
+            "chunk of context whenever an agent enters that subdirectory."
+        ),
+        remediation=(
+            "Keep package-level instructions focused on local overrides (~500–1,500 tokens) and "
+            "avoid repeating root instructions."
+        ),
+    ),
+    RuleSpec(
+        code="CD010",
+        default_severity="error",
+        title="Possible plaintext secret in project MCP config",
+        summary=(
+            "A project-level MCP config (.mcp.json, .cursor/mcp.json, .vscode/mcp.json, "
+            ".gemini/settings.json) contains a literal credential instead of an env placeholder."
+        ),
+        why=(
+            "Project-level MCP configs are frequently committed to version control; hardcoding "
+            "tokens in `env`, `headers`, or server URLs exposes credentials to repo readers."
+        ),
+        remediation=(
+            "Replace literal secrets with environment variable placeholders (e.g. `${API_KEY}`) "
+            "or move personal credentials to user-global configs, and rotate any committed keys."
+        ),
+    ),
+)
+
+RULES_BY_CODE: dict[str, RuleSpec] = {spec.code: spec for spec in RULE_CATALOG}
+
+
+def render_rules_table() -> str:
+    """Render a compact terminal catalog of all diagnostic rules."""
+    lines = ["context-doctor Diagnostic Rules:", ""]
+    for spec in RULE_CATALOG:
+        lines.append(f"  {spec.code}  [{spec.default_severity:<15}]  {spec.title}")
+        lines.append(f"         {spec.summary}")
+    lines.append("")
+    lines.append(
+        "Run `context-doctor explain <CODE>` (e.g. `context-doctor explain CD007`) for details."
+    )
+    return "\n".join(lines)
+
+
+def render_rule_detail(code: str) -> str | None:
+    """Render detailed explanation for a single rule code, or None if unknown."""
+    spec = RULES_BY_CODE.get(code.upper())
+    if spec is None:
+        return None
+    return "\n".join(
+        [
+            f"{spec.code}: {spec.title}",
+            f"Severity: {spec.default_severity}",
+            "",
+            f"Summary: {spec.summary}",
+            "",
+            f"Why it matters: {spec.why}",
+            "",
+            f"How to fix: {spec.remediation}",
+        ]
+    )

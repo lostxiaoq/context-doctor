@@ -219,7 +219,7 @@ def test_cli_scan_check_and_init_ci(tmp_path: Path, capsys) -> None:
     rc_ci = main(["init-ci"])
     assert rc_ci == 0
     ci_out = capsys.readouterr().out
-    assert "lostxiaoq/context-doctor@v0.4.0" in ci_out
+    assert "lostxiaoq/context-doctor@v0.5.0" in ci_out
 
 
 def test_cd008_detects_duplicate_skills_across_harnesses(tmp_path: Path) -> None:
@@ -475,6 +475,94 @@ def test_sarif_output_format(tmp_path: Path, capsys) -> None:
     cd007 = [r for r in run["results"] if r["ruleId"] == "CD007"][0]
     assert cd007["level"] == "error"
     assert cd007["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "CLAUDE.md"
+
+
+def test_cd010_project_mcp_secrets_redacted_and_placeholders_allowed(
+    tmp_path: Path, capsys
+) -> None:
+    leaked_token = "ghp_" + "9" * 30
+    bearer_secret = "super_secret_bearer_token_value_123"
+    (tmp_path / ".mcp.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "github": {
+                        "command": "npx",
+                        "args": ["-y", "@modelcontextprotocol/server-github"],
+                        "env": {
+                            "GITHUB_TOKEN": leaked_token,
+                            "SAFE_ENV": "${MY_SAFE_TOKEN}",
+                        },
+                    },
+                    "remote-api": {
+                        "url": "https://mcp.example.com/sse",
+                        "headers": {
+                            "Authorization": f"Bearer {bearer_secret}",
+                            "X-Safe-Auth": "Bearer ${API_TOKEN}",
+                        },
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    check_args = [
+        "check",
+        str(tmp_path),
+        "--max-tokens",
+        "50000",
+        "--fail-on-error",
+        "--format",
+        "json",
+    ]
+    rc = main(check_args)
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert leaked_token not in captured.out
+    assert bearer_secret not in captured.out
+    assert leaked_token not in captured.err
+
+    parsed = json.loads(captured.out)
+    cd010 = [d for d in parsed["diagnostics"] if d["code"] == "CD010"]
+    assert len(cd010) == 1
+    assert "github.env.GITHUB_TOKEN" in cd010[0]["message"]
+    assert "remote-api.headers.Authorization" in cd010[0]["message"]
+    assert "SAFE_ENV" not in cd010[0]["message"]
+    assert "X-Safe-Auth" not in cd010[0]["message"]
+
+    # Placeholders only -> no CD010
+    (tmp_path / ".mcp.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "github": {
+                        "command": "npx",
+                        "args": ["-y", "@modelcontextprotocol/server-github"],
+                        "env": {"GITHUB_TOKEN": "${GITHUB_TOKEN}"},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    clean_report = scan_project(tmp_path)
+    assert all(d.code != "CD010" for d in clean_report.diagnostics)
+
+
+def test_explain_command_lists_and_details_rules(capsys) -> None:
+    assert main(["explain"]) == 0
+    table = capsys.readouterr().out
+    assert "CD001" in table and "CD010" in table
+
+    assert main(["explain", "cd010"]) == 0
+    detail = capsys.readouterr().out
+    assert "CD010: Possible plaintext secret in project MCP config" in detail
+    assert "How to fix:" in detail
+
+    assert main(["explain", "CD999"]) == 1
+    assert "Unknown rule code" in capsys.readouterr().err
+
 
 
 

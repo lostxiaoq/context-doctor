@@ -1,0 +1,8 @@
+- id: context-doctor
+  name: context-doctor (AI startup context budget gate)
+  description: Audit CLAUDE.md, AGENTS.md, Cursor rules, Skills, and MCP configs for token bloat and accidental plaintext secrets.
+  entry: context-doctor check .
+  language: python
+  pass_filenames: false
+  always_run: false
+  files: (?x)^(CLAUDE(\.local)?\.md|AGENTS\.md|GEMINI\.md|\.cursorrules|\.windsurfrules|\.clinerules|\.mcp\.json|\.claude/.*|\.cursor/.*|\.vscode/mcp\.json|\.gemini/.*|\.github/(copilot-instructions\.md|instructions/.*)|.*/(CLAUDE(\.local)?|AGENTS|GEMINI)\.md)$

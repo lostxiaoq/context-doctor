@@ -15,6 +15,7 @@ from context_doctor.diff import diff_report_files, render_diff_markdown, render_
 from context_doctor.fix_plan import build_fix_plan, render_fix_plan
 from context_doctor.models import Severity
 from context_doctor.report import render_json, render_markdown, render_terminal
+from context_doctor.rules import render_rule_detail, render_rules_table
 from context_doctor.sarif import render_sarif
 from context_doctor.scanner import scan_project
 
@@ -211,6 +212,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Optional file path to write the badge instead of stdout.",
     )
 
+    explain_p = sub.add_parser(
+        "explain",
+        help="List all diagnostic rules (CD001–CD010) or explain a specific rule code.",
+    )
+    explain_p.add_argument(
+        "code",
+        nargs="?",
+        default=None,
+        help="Optional rule code (e.g. CD007 or CD010). Omit to list all rules.",
+    )
+
     sub.add_parser("init-ci", help="Print a ready-to-use GitHub Actions workflow YAML snippet.")
 
     return parser
@@ -236,6 +248,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "diff",
         "fix-plan",
         "badge",
+        "explain",
         "init-ci",
         "-h",
         "--help",
@@ -248,6 +261,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "init-ci":
         sys.stdout.write(_CI_WORKFLOW_SNIPPET)
+        return 0
+
+    if args.command == "explain":
+        if args.code:
+            detail = render_rule_detail(args.code)
+            if detail is None:
+                sys.stderr.write(f"Unknown rule code: {args.code}\n")
+                return 1
+            sys.stdout.write(detail + "\n")
+        else:
+            sys.stdout.write(render_rules_table() + "\n")
         return 0
 
     if args.command == "badge":
