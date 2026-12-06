@@ -30,8 +30,8 @@ This silently shrinks your usable context window, degrades instruction-following
 - **Monorepo nested instruction discovery** — bounded, pruned discovery of subdirectory `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` files (tracked as lazy/on-demand context and audited by `CD009`; opt out with `--no-nested`)
 - **Opt-in live MCP probing (`--probe-mcp`) & offline schema measurement (`--mcp-schema`)** — probe both local **stdio** and remote **Streamable HTTP / SSE** MCP servers via JSON-RPC `tools/list` (with `${ENV_VAR}` header expansion & URL redaction) to measure exact schema tokens and surface the heaviest tools per server
 - **Multi-repo workspace leaderboard (`context-doctor workspace`)** — scan all child repositories under a parent workspace directory and rank them by startup token tax, MCP count, and error count (terminal, JSON, or Markdown)
-- **Reusable GitHub Action (`uses: lostxiaoq/context-doctor@v0.6.0`) & native `pre-commit` hook** — drop-in PR budget gate with `$GITHUB_STEP_SUMMARY` reports, step outputs, and local pre-commit protection
-- **SARIF 2.1.0 (`--format sarif`), README badges (`context-doctor badge`), & built-in rule docs (`context-doctor explain`)** — upload findings to GitHub Code Scanning, generate shields.io JSON/SVG badges, and inspect rule details in the terminal
+- **Reusable GitHub Action (`uses: lostxiaoq/context-doctor@v0.7.0`) & native `pre-commit` hook** — drop-in PR budget gate with `$GITHUB_STEP_SUMMARY` reports, step outputs, and local pre-commit protection
+- **Interactive offline HTML X-Ray dashboard (`--format html --output report.html`)**, **SARIF 2.1.0 (`--format sarif`)**, **README badges (`context-doctor badge`)**, & **built-in rule docs (`context-doctor explain`)** — explore startup tokens, filter diagnostics, and search MCP/skill inventory in any browser with zero external assets
 - **Before/after diff (`context-doctor diff`) & read-only dedup planner (`context-doctor fix-plan`)** — track token deltas across refactors and generate safe symlink commands to deduplicate instructions/skills
 - **Repo config (`.context-doctor.toml` / `[tool.context-doctor]`)** — configure `max_tokens`, `window_tokens`, `scan_nested`, `ignore_rules`, and `ignore_paths` once for your team
 
@@ -53,10 +53,11 @@ context-doctor workspace ~/projects --format markdown --fail-on-error
 # Or measure exact tokens from a saved tools/list JSON file (offline / CI friendly)
 context-doctor scan . --mcp-schema github=tools_list.json
 
-# Output JSON, GitHub PR Markdown, or SARIF 2.1.0 (for GitHub Code Scanning)
+# Output JSON, GitHub PR Markdown, SARIF 2.1.0, or an interactive single-file HTML dashboard
 context-doctor scan . --format json
 context-doctor scan . --format markdown
-context-doctor scan . --format sarif > context-doctor.sarif
+context-doctor scan . --format sarif --output context-doctor.sarif
+context-doctor scan . --global --format html --output context-report.html
 
 # Generate a shields.io endpoint JSON or standalone SVG health badge
 context-doctor badge . --format json
@@ -85,7 +86,7 @@ context-doctor init-ci
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: lostxiaoq/context-doctor@v0.6.0
+- uses: lostxiaoq/context-doctor@v0.7.0
   with:
     max-tokens: 8000
     fail-on-error: true
@@ -96,7 +97,7 @@ context-doctor init-ci
 ```yaml
 repos:
   - repo: https://github.com/lostxiaoq/context-doctor
-    rev: v0.6.0
+    rev: v0.7.0
     hooks:
       - id: context-doctor
         args: ["--max-tokens", "8000", "--fail-on-error"]

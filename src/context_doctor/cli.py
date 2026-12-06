@@ -13,6 +13,7 @@ from context_doctor.badge import render_badge_json, render_badge_svg
 from context_doctor.config import load_project_config
 from context_doctor.diff import diff_report_files, render_diff_markdown, render_diff_terminal
 from context_doctor.fix_plan import build_fix_plan, render_fix_plan
+from context_doctor.html_report import render_html
 from context_doctor.models import Severity
 from context_doctor.report import render_json, render_markdown, render_terminal
 from context_doctor.rules import render_rule_detail, render_rules_table
@@ -83,9 +84,15 @@ def _build_parser() -> argparse.ArgumentParser:
         )
         p.add_argument(
             "--format",
-            choices=("terminal", "json", "markdown", "sarif"),
+            choices=("terminal", "json", "markdown", "sarif", "html"),
             default="terminal",
             help="Output format (default: terminal).",
+        )
+        p.add_argument(
+            "--output",
+            default=None,
+            metavar="FILE",
+            help="Optional file path to write the rendered report instead of stdout.",
         )
         p.add_argument(
             "--top",
@@ -285,6 +292,8 @@ def _render(report, fmt: str, top_n: int, price_per_m: float) -> str:
         return render_markdown(report, top_n=top_n)
     if fmt == "sarif":
         return render_sarif(report)
+    if fmt == "html":
+        return render_html(report, price_per_m=price_per_m)
     return render_terminal(report, top_n=top_n, price_per_m=price_per_m)
 
 
@@ -404,7 +413,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         scan_nested=False if args.no_nested else None,
     )
     output = _render(report, args.format, args.top, price)
-    sys.stdout.write(output + "\n")
+    if args.output:
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(output + "\n", encoding="utf-8")
+    else:
+        sys.stdout.write(output + "\n")
 
     if args.command == "check":
         max_tokens = (

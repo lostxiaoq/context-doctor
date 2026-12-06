@@ -2,6 +2,12 @@
 
 All notable changes to `context-doctor` are documented in this file.
 
+## [0.7.0] - 2026-12-06
+
+### Added
+- **Interactive Offline HTML X-Ray Dashboard (`--format html`)**: Renders a self-contained single-file HTML report (zero CDN dependencies, dark/light toggle, SVG radial health gauge, stacked token breakdown bar, severity-filterable diagnostics, and searchable inventory tabs for always-loaded files, active MCP servers, skills, and nested monorepo instructions) with XSS-safe HTML and `<script>` escaping.
+- **Direct Output File Flag (`--output FILE`)**: Added `--output` to `scan` and `check` for cleanly writing HTML, SARIF, JSON, or Markdown artifacts without shell redirection.
+
 ## [0.6.0] - 2026-12-06
 
 ### Added

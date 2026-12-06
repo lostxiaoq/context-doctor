@@ -728,6 +728,40 @@ def test_workspace_command_ranks_projects_and_gates_errors(tmp_path: Path, capsy
     assert "ERROR-severity diagnostics" in captured.err
 
 
+def test_html_dashboard_renders_offline_and_escapes_script_and_secrets(tmp_path: Path) -> None:
+    leaked_secret = "ghp_" + "8" * 30
+    (tmp_path / "CLAUDE.md").write_text(
+        f"# Team Rules\nUse `</script><img src=x onerror=alert(1)>` safely.\nKEY={leaked_secret}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".mcp.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "docs": {
+                        "command": "npx",
+                        "args": ["-y", "docs-mcp"],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    out_html = tmp_path / "reports" / "xray.html"
+    rc = main(["scan", str(tmp_path), "--format", "html", "--output", str(out_html)])
+    assert rc == 0
+    assert out_html.is_file()
+    doc = out_html.read_text(encoding="utf-8")
+    assert doc.startswith("<!DOCTYPE html>")
+    assert "context-doctor</span> X-Ray Dashboard" in doc
+    assert "CD007" in doc
+    assert leaked_secret not in doc
+    # Ensure no raw </script> break-out in embedded JSON
+    assert doc.count("</script>") == 1
+
+
+
 
 
 

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 from context_doctor.analyzer import analyze_report
 from context_doctor.badge import render_badge_json, render_badge_svg
 from context_doctor.config import ProjectConfig, load_project_config
 from context_doctor.diff import ReportDiff, diff_report_dicts, diff_report_files
 from context_doctor.fix_plan import SymlinkAction, build_fix_plan, render_fix_plan
+from context_doctor.html_report import render_html
 from context_doctor.mcp_probe import (
     McpProbeResult,
     measure_tools_payload,
@@ -65,6 +66,7 @@ __all__ = [
     "render_badge_json",
     "render_badge_svg",
     "render_fix_plan",
+    "render_html",
     "render_rule_detail",
     "render_rules_table",
     "render_sarif",
