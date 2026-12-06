@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+__version__ = "0.4.0"
+
 from context_doctor.analyzer import analyze_report
+from context_doctor.badge import render_badge_json, render_badge_svg
 from context_doctor.config import ProjectConfig, load_project_config
 from context_doctor.diff import ReportDiff, diff_report_dicts, diff_report_files
 from context_doctor.fix_plan import SymlinkAction, build_fix_plan, render_fix_plan
@@ -15,6 +18,7 @@ from context_doctor.models import (
     Severity,
     SkillSummary,
 )
+from context_doctor.sarif import render_sarif
 from context_doctor.scanner import scan_project
 from context_doctor.tokenizer import count_tokens, tokenizer_backend
 
@@ -29,6 +33,7 @@ __all__ = [
     "Severity",
     "SkillSummary",
     "SymlinkAction",
+    "__version__",
     "analyze_report",
     "build_fix_plan",
     "count_tokens",
@@ -37,9 +42,10 @@ __all__ = [
     "load_project_config",
     "measure_tools_payload",
     "probe_stdio_mcp",
+    "render_badge_json",
+    "render_badge_svg",
     "render_fix_plan",
+    "render_sarif",
     "scan_project",
     "tokenizer_backend",
 ]
-
-__version__ = "0.3.0"

@@ -79,6 +79,17 @@ def render_terminal(report: ContextReport, *, top_n: int = 10, price_per_m: floa
             )
         lines.append("")
 
+    # Nested monorepo instructions (loaded lazily per directory)
+    nested_items = [i for i in report.items if i.category == "nested-instructions"]
+    if nested_items:
+        lines.append(f"Nested Monorepo Instructions ({len(nested_items)} on-demand):")
+        for item in nested_items[:top_n]:
+            lines.append(
+                f"  {item.tokens:>7,} tok  [{item.harness:<8} nested ]  "
+                f"{item.path} ({item.lines} lines)"
+            )
+        lines.append("")
+
     # Active MCP servers
     active_mcps = [m for m in report.mcp_servers if not m.disabled]
     if active_mcps:
@@ -173,6 +184,20 @@ def render_markdown(report: ContextReport, *, top_n: int = 8) -> str:
                 f"{item.tokens:,} | {item.lines} |"
             )
             lines.append(row)
+        lines.append("")
+
+    nested_items = [i for i in report.items if i.category == "nested-instructions"]
+    if nested_items:
+        lines.extend(
+            [
+                "### Nested Monorepo Instructions (On-Demand)",
+                "",
+                "| File | Harness | Tokens | Lines |",
+                "|---|---|---:|---:|",
+            ]
+        )
+        for item in nested_items[:top_n]:
+            lines.append(f"| `{item.path}` | {item.harness} | {item.tokens:,} | {item.lines} |")
         lines.append("")
 
     if report.diagnostics:

@@ -24,11 +24,13 @@ This silently shrinks your usable context window, degrades instruction-following
 - **Multi-harness discovery** — Claude Code, Codex, Cursor (`.mdc` `alwaysApply` & `globs`-aware), Gemini CLI, GitHub Copilot, Windsurf, Cline, and Antigravity
 - **Startup vs. lazy-loaded separation** — distinguishes `SKILL.md` frontmatter (always loaded) from skill bodies (lazy loaded)
 - **Privacy & secret-safe by design** — read-only; never reads or prints MCP `env` values, auth headers, or URL credentials, and flags accidental plaintext API keys in instruction files by line number only (`CD007`)
-- **Actionable diagnostics (`CD001`–`CD008`)** — catches oversized files, MCP server sprawl, duplicate `CLAUDE.md`/`AGENTS.md` copies, bloated skill descriptions, pasted code blocks, plaintext keys, and duplicate cross-harness skills
+- **Actionable diagnostics (`CD001`–`CD009`)** — catches oversized files, MCP server sprawl, duplicate `CLAUDE.md`/`AGENTS.md` copies, bloated skill descriptions, pasted code blocks, plaintext keys, duplicate cross-harness skills, and oversized monorepo nested instructions
+- **Monorepo nested instruction discovery** — bounded, pruned discovery of subdirectory `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` files (tracked as lazy/on-demand context and audited by `CD009`; opt out with `--no-nested`)
 - **Opt-in live MCP probing (`--probe-mcp`) & offline schema measurement (`--mcp-schema`)** — measure exact `tools/list` JSON-RPC schema tokens and surface the heaviest tools per server
-- **Reusable GitHub Action (`uses: lostxiaoq/context-doctor@v0.3.0`)** — drop-in PR budget gate with native `$GITHUB_STEP_SUMMARY` Markdown reports and step outputs (`total-tokens`, `grade`, `health-score`)
+- **Reusable GitHub Action (`uses: lostxiaoq/context-doctor@v0.4.0`)** — drop-in PR budget gate with native `$GITHUB_STEP_SUMMARY` Markdown reports and step outputs (`total-tokens`, `grade`, `health-score`)
+- **SARIF 2.1.0 (`--format sarif`) & README badges (`context-doctor badge`)** — upload `CD001`–`CD009` findings (including `CD007` secret leaks) to GitHub Code Scanning, and generate shields.io JSON or standalone SVG badges
 - **Before/after diff (`context-doctor diff`) & read-only dedup planner (`context-doctor fix-plan`)** — track token deltas across refactors and generate safe symlink commands to deduplicate instructions/skills
-- **Repo config (`.context-doctor.toml` / `[tool.context-doctor]`)** — configure `max_tokens`, `window_tokens`, `ignore_rules`, and `ignore_paths` once for your team
+- **Repo config (`.context-doctor.toml` / `[tool.context-doctor]`)** — configure `max_tokens`, `window_tokens`, `scan_nested`, `ignore_rules`, and `ignore_paths` once for your team
 
 ## Quick Start
 
@@ -45,9 +47,14 @@ context-doctor scan . --probe-mcp --probe-timeout 8
 # Or measure exact tokens from a saved tools/list JSON file (offline / CI friendly)
 context-doctor scan . --mcp-schema github=tools_list.json
 
-# Output JSON or a GitHub PR Markdown table
+# Output JSON, GitHub PR Markdown, or SARIF 2.1.0 (for GitHub Code Scanning)
 context-doctor scan . --format json
 context-doctor scan . --format markdown
+context-doctor scan . --format sarif > context-doctor.sarif
+
+# Generate a shields.io endpoint JSON or standalone SVG health badge
+context-doctor badge . --format json
+context-doctor badge . --format svg --output context-badge.svg
 
 # Enforce a startup token budget in CI (exits 1 if exceeded)
 context-doctor check . --max-tokens 8000 --fail-on-error
@@ -68,7 +75,7 @@ context-doctor init-ci
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: lostxiaoq/context-doctor@v0.3.0
+- uses: lostxiaoq/context-doctor@v0.4.0
   with:
     max-tokens: 8000
     fail-on-error: true
@@ -105,6 +112,7 @@ pytest
 | `CD006` | Info | 80+ lines of fenced code blocks embedded in always-loaded instructions |
 | `CD007` | Error | Possible plaintext API key / token inside an instruction file (value never printed) |
 | `CD008` | Warning | Duplicate skill (`SKILL.md`) installed across multiple harness directories |
+| `CD009` | Warning / Error | Nested monorepo instruction file (`packages/*/CLAUDE.md` etc.) exceeds 2,500 / 5,000 tokens |
 
 ## Python Library API
 

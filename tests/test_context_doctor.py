@@ -219,7 +219,7 @@ def test_cli_scan_check_and_init_ci(tmp_path: Path, capsys) -> None:
     rc_ci = main(["init-ci"])
     assert rc_ci == 0
     ci_out = capsys.readouterr().out
-    assert "lostxiaoq/context-doctor@v0.3.0" in ci_out
+    assert "lostxiaoq/context-doctor@v0.4.0" in ci_out
 
 
 def test_cd008_detects_duplicate_skills_across_harnesses(tmp_path: Path) -> None:
@@ -399,5 +399,82 @@ def test_diff_and_fix_plan_commands(tmp_path: Path, capsys) -> None:
     diff_md = capsys.readouterr().out
     assert "## context-doctor Diff" in diff_md
     assert "Resolved Diagnostics" in diff_md
+
+
+def test_monorepo_nested_instructions_and_cd009(tmp_path: Path, capsys) -> None:
+    (tmp_path / "CLAUDE.md").write_text("# Root\nShort root guide.\n", encoding="utf-8")
+    nested_dir = tmp_path / "packages" / "api"
+    nested_dir.mkdir(parents=True)
+    # Create an oversized nested AGENTS.md (> 2,500 tokens)
+    nested_file = nested_dir / "AGENTS.md"
+    nested_file.write_text("Detailed API contract guideline sentence.\n" * 420, encoding="utf-8")
+
+    # Ignored directory (node_modules) must be skipped
+    ignored_dir = tmp_path / "node_modules" / "some-pkg"
+    ignored_dir.mkdir(parents=True)
+    (ignored_dir / "CLAUDE.md").write_text("Should not be scanned.\n" * 50, encoding="utf-8")
+
+    report = scan_project(tmp_path)
+    nested = [i for i in report.items if i.category == "nested-instructions"]
+    assert len(nested) == 1
+    assert nested[0].path == "packages/api/AGENTS.md"
+    assert nested[0].always_loaded is False
+    assert any(d.code == "CD009" for d in report.diagnostics)
+    # Nested instructions count toward lazy context, not root startup overhead
+    assert report.instruction_tokens < 100
+    assert report.lazy_item_tokens > 2_500
+
+    # --no-nested skips subdirectory instructions
+    assert main(["scan", str(tmp_path), "--no-nested", "--format", "json"]) == 0
+    parsed = json.loads(capsys.readouterr().out)
+    assert all(i["category"] != "nested-instructions" for i in parsed["items"])
+    assert all(d["code"] != "CD009" for d in parsed["diagnostics"])
+
+
+def test_badge_json_and_svg_commands(tmp_path: Path, capsys) -> None:
+    (tmp_path / "AGENTS.md").write_text("# Small\nKeep PRs focused.\n", encoding="utf-8")
+
+    assert main(["badge", str(tmp_path), "--format", "json"]) == 0
+    badge_json = json.loads(capsys.readouterr().out)
+    assert badge_json["schemaVersion"] == 1
+    assert badge_json["label"] == "context-doctor"
+    assert badge_json["color"] == "brightgreen"
+    assert "Grade A" in badge_json["message"]
+
+    svg_path = tmp_path / "badges" / "context.svg"
+    badge_args = [
+        "badge",
+        str(tmp_path),
+        "--format",
+        "svg",
+        "--label",
+        "ctx & budget",
+        "--output",
+        str(svg_path),
+    ]
+    assert main(badge_args) == 0
+    svg = svg_path.read_text(encoding="utf-8")
+    assert svg.startswith("<svg ")
+    assert "ctx &amp; budget" in svg
+    assert "Grade A" in svg
+
+
+def test_sarif_output_format(tmp_path: Path, capsys) -> None:
+    fake_key = "sk-" + "a" * 32
+    (tmp_path / "CLAUDE.md").write_text(f"API_KEY={fake_key}\n", encoding="utf-8")
+
+    assert main(["scan", str(tmp_path), "--format", "sarif"]) == 0
+    raw = capsys.readouterr().out
+    assert fake_key not in raw
+    sarif = json.loads(raw)
+    assert sarif["version"] == "2.1.0"
+    run = sarif["runs"][0]
+    assert run["tool"]["driver"]["name"] == "context-doctor"
+    rule_ids = {r["id"] for r in run["tool"]["driver"]["rules"]}
+    assert "CD007" in rule_ids
+    cd007 = [r for r in run["results"] if r["ruleId"] == "CD007"][0]
+    assert cd007["level"] == "error"
+    assert cd007["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "CLAUDE.md"
+
 
 

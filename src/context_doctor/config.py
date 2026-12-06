@@ -21,6 +21,7 @@ class ProjectConfig:
     price_per_m: float | None = None
     ignore_rules: frozenset[str] = field(default_factory=frozenset)
     ignore_paths: tuple[str, ...] = ()
+    scan_nested: bool | None = None
     source_path: str | None = None
 
 
@@ -36,6 +37,8 @@ def _parse_minimal_toml_fallback(text: str) -> dict[str, Any]:
             inner = v[1:-1].strip()
             items = [x.strip().strip('"').strip("'") for x in inner.split(",") if x.strip()]
             data[k] = items
+        elif v.lower() in ("true", "false"):
+            data[k] = v.lower() == "true"
         elif v.isdigit():
             data[k] = int(v)
         else:
@@ -85,12 +88,14 @@ def load_project_config(root: str | Path) -> ProjectConfig:
         price_per_m = section.get("price_per_m")
         ignore_rules = section.get("ignore_rules") or []
         ignore_paths = section.get("ignore_paths") or []
+        scan_nested = section.get("scan_nested")
         return ProjectConfig(
             max_tokens=int(max_tokens) if isinstance(max_tokens, int) else None,
             window_tokens=int(window_tokens) if isinstance(window_tokens, int) else None,
             price_per_m=float(price_per_m) if isinstance(price_per_m, (int, float)) else None,
             ignore_rules=frozenset(str(r).upper() for r in ignore_rules if isinstance(r, str)),
             ignore_paths=tuple(str(p) for p in ignore_paths if isinstance(p, str)),
+            scan_nested=scan_nested if isinstance(scan_nested, bool) else None,
             source_path=str(path.name),
         )
     return ProjectConfig()

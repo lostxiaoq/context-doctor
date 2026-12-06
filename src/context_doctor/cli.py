@@ -6,16 +6,19 @@ import argparse
 import json
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from context_doctor import __version__
+from context_doctor.badge import render_badge_json, render_badge_svg
 from context_doctor.config import load_project_config
 from context_doctor.diff import diff_report_files, render_diff_markdown, render_diff_terminal
 from context_doctor.fix_plan import build_fix_plan, render_fix_plan
 from context_doctor.models import Severity
 from context_doctor.report import render_json, render_markdown, render_terminal
+from context_doctor.sarif import render_sarif
 from context_doctor.scanner import scan_project
 
-_CI_WORKFLOW_SNIPPET = """name: Context Budget Check
+_CI_WORKFLOW_SNIPPET = f"""name: Context Budget Check
 
 on:
   pull_request:
@@ -33,7 +36,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: lostxiaoq/context-doctor@v0.3.0
+      - uses: lostxiaoq/context-doctor@v{__version__}
         with:
           max-tokens: 8000
           fail-on-error: true
@@ -73,7 +76,7 @@ def _build_parser() -> argparse.ArgumentParser:
         )
         p.add_argument(
             "--format",
-            choices=("terminal", "json", "markdown"),
+            choices=("terminal", "json", "markdown", "sarif"),
             default="terminal",
             help="Output format (default: terminal).",
         )
@@ -116,6 +119,11 @@ def _build_parser() -> argparse.ArgumentParser:
             default=[],
             metavar="CODE",
             help="Suppress a diagnostic rule code (e.g., --ignore-rule CD006). Repeatable.",
+        )
+        p.add_argument(
+            "--no-nested",
+            action="store_true",
+            help="Skip scanning subdirectories for nested CLAUDE.md/AGENTS.md/GEMINI.md files.",
         )
 
     scan_p = sub.add_parser("scan", help="Inspect startup context overhead and print diagnostics.")
@@ -168,6 +176,41 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Also inspect user-global configs (~/.claude, ~/.codex, ~/.cursor, ~/.gemini).",
     )
 
+    badge_p = sub.add_parser(
+        "badge",
+        help="Generate a shields.io JSON endpoint or standalone SVG context-health badge.",
+    )
+    badge_p.add_argument("path", nargs="?", default=".", help="Project directory to audit.")
+    badge_p.add_argument(
+        "--global",
+        dest="include_global",
+        action="store_true",
+        help="Also include user-global configs (~/.claude, ~/.codex, ~/.cursor, ~/.gemini).",
+    )
+    badge_p.add_argument(
+        "--window",
+        type=int,
+        default=None,
+        help="Model context window size in tokens (default: config or 200000).",
+    )
+    badge_p.add_argument(
+        "--format",
+        choices=("json", "svg"),
+        default="json",
+        help="Badge output format: shields.io endpoint JSON or standalone SVG (default: json).",
+    )
+    badge_p.add_argument(
+        "--label",
+        default="context-doctor",
+        help="Left-side badge label (default: context-doctor).",
+    )
+    badge_p.add_argument(
+        "--output",
+        default=None,
+        metavar="FILE",
+        help="Optional file path to write the badge instead of stdout.",
+    )
+
     sub.add_parser("init-ci", help="Print a ready-to-use GitHub Actions workflow YAML snippet.")
 
     return parser
@@ -178,6 +221,8 @@ def _render(report, fmt: str, top_n: int, price_per_m: float) -> str:
         return render_json(report)
     if fmt == "markdown":
         return render_markdown(report, top_n=top_n)
+    if fmt == "sarif":
+        return render_sarif(report)
     return render_terminal(report, top_n=top_n, price_per_m=price_per_m)
 
 
@@ -185,7 +230,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     raw_args = list(sys.argv[1:] if argv is None else argv)
 
-    top_level = ("scan", "check", "diff", "fix-plan", "init-ci", "-h", "--help", "--version")
+    top_level = (
+        "scan",
+        "check",
+        "diff",
+        "fix-plan",
+        "badge",
+        "init-ci",
+        "-h",
+        "--help",
+        "--version",
+    )
     if not raw_args or raw_args[0] not in top_level:
         raw_args = ["scan", *raw_args]
 
@@ -193,6 +248,25 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "init-ci":
         sys.stdout.write(_CI_WORKFLOW_SNIPPET)
+        return 0
+
+    if args.command == "badge":
+        report = scan_project(
+            args.path,
+            include_global=args.include_global,
+            window_tokens=args.window,
+        )
+        rendered = (
+            render_badge_svg(report, label=args.label)
+            if args.format == "svg"
+            else render_badge_json(report, label=args.label)
+        )
+        if args.output:
+            out_path = Path(args.output)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(rendered + "\n", encoding="utf-8")
+        else:
+            sys.stdout.write(rendered + "\n")
         return 0
 
     if args.command == "diff":
@@ -229,6 +303,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         probe_timeout=args.probe_timeout,
         mcp_schema_files=schema_map or None,
         ignore_rules=set(args.ignore_rule),
+        scan_nested=False if args.no_nested else None,
     )
     output = _render(report, args.format, args.top, price)
     sys.stdout.write(output + "\n")

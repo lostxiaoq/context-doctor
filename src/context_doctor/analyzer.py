@@ -292,6 +292,47 @@ def analyze_report(
             )
         )
 
+    # CD009: Oversized nested monorepo instruction file (loaded on-demand per directory)
+    for item in report.items:
+        if item.category != "nested-instructions":
+            continue
+        if item.tokens >= 5_000:
+            diagnostics.append(
+                Diagnostic(
+                    code="CD009",
+                    severity=Severity.ERROR,
+                    title="Oversized nested monorepo instruction file",
+                    message=(
+                        f"{item.path} adds ~{item.tokens:,} tokens ({item.lines} lines) "
+                        "whenever an agent works inside that subdirectory."
+                    ),
+                    suggestion=(
+                        "Keep package-level CLAUDE.md/AGENTS.md concise (~500–1,500 tokens) "
+                        "and link to deeper docs instead of duplicating root guidance."
+                    ),
+                    path=item.path,
+                    estimated_savings=max(0, item.tokens - 1_500),
+                )
+            )
+        elif item.tokens >= 2_500:
+            diagnostics.append(
+                Diagnostic(
+                    code="CD009",
+                    severity=Severity.WARNING,
+                    title="Large nested monorepo instruction file",
+                    message=(
+                        f"{item.path} adds ~{item.tokens:,} tokens ({item.lines} lines) "
+                        "when an agent enters that subdirectory."
+                    ),
+                    suggestion=(
+                        "Trim verbose package examples or extract reference sections into "
+                        "separate docs."
+                    ),
+                    path=item.path,
+                    estimated_savings=max(0, item.tokens - 1_500),
+                )
+            )
+
     ignored = frozenset(r.upper() for r in (ignore_rules or ()))
     if ignored:
         diagnostics = [d for d in diagnostics if d.code.upper() not in ignored]

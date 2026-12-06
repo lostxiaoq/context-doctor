@@ -1,0 +1,26 @@
+name: Publish to PyPI
+
+on:
+  # Trigger manually once PyPI Trusted Publishing is registered for lostxiaoq/context-doctor.
+  # Then uncomment the release trigger below for automatic release publishing:
+  # release:
+  #   types: [published]
+  workflow_dispatch:
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/context-doctor
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Run tests before publishing
+        run: uv run --extra dev pytest
+      - name: Build sdist and wheel
+        run: uv build
+      - name: Publish to PyPI via Trusted Publishing (OIDC)
+        uses: pypa/gh-action-pypi-publish@release/v1

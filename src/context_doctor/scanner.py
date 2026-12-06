@@ -88,6 +88,96 @@ PROJECT_MCP_FILES: tuple[tuple[str, str], ...] = (
     (".gemini/settings.json", "gemini"),
 )
 
+# Subdirectory instruction files loaded on-demand by coding agents in monorepos
+NESTED_INSTRUCTION_FILENAMES: dict[str, str] = {
+    "CLAUDE.md": "claude",
+    "CLAUDE.local.md": "claude",
+    "AGENTS.md": "codex",
+    "GEMINI.md": "gemini",
+}
+
+NESTED_SKIP_DIRS: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        "node_modules",
+        ".venv",
+        "venv",
+        "env",
+        "dist",
+        "build",
+        "target",
+        "__pycache__",
+        ".next",
+        ".nuxt",
+        ".turbo",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".mypy_cache",
+        ".claude",
+        ".cursor",
+        ".codex",
+        ".gemini",
+        ".agents",
+        "vendor",
+        "coverage",
+    }
+)
+
+
+def _scan_nested_instructions(
+    root_path: Path,
+    home_path: Path,
+    seen_files: set[Path],
+    *,
+    max_depth: int = 4,
+) -> list[ContextItem]:
+    """Walk subdirectories (pruned & bounded) for nested CLAUDE.md / AGENTS.md / GEMINI.md."""
+    found: list[ContextItem] = []
+    root_str = str(root_path)
+
+    for dirpath, dirnames, filenames in os.walk(root_path):
+        rel = os.path.relpath(dirpath, root_str)
+        depth = 0 if rel == "." else rel.count(os.sep) + 1
+
+        # Prune ignored/hidden dependency trees and cap recursion depth
+        if depth >= max_depth:
+            dirnames[:] = []
+        else:
+            dirnames[:] = sorted(
+                d for d in dirnames if d not in NESTED_SKIP_DIRS and not d.startswith(".")
+            )
+
+        if depth == 0:
+            continue
+
+        for filename in sorted(filenames):
+            harness = NESTED_INSTRUCTION_FILENAMES.get(filename)
+            if not harness:
+                continue
+            candidate = Path(dirpath) / filename
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            if resolved in seen_files:
+                continue
+            seen_files.add(resolved)
+            item = _make_context_item(
+                candidate,
+                root_path,
+                home_path,
+                "project",
+                harness,
+                "nested-instructions",
+                False,
+            )
+            if item:
+                found.append(item)
+
+    return found
+
 
 def _display_path(path: Path, root: Path, home: Path) -> str:
     try:
@@ -425,6 +515,8 @@ def scan_project(
     mcp_schema_files: dict[str, str | Path] | None = None,
     ignore_rules: set[str] | frozenset[str] | None = None,
     ignore_paths: tuple[str, ...] | list[str] | None = None,
+    scan_nested: bool | None = None,
+    nested_max_depth: int = 4,
 ) -> ContextReport:
     """Scan a workspace (and optionally global user agent configs) for startup context overhead."""
     root_path = Path(root).expanduser().resolve()
@@ -439,6 +531,11 @@ def scan_project(
         r.upper() for r in (ignore_rules or ())
     )
     effective_ignore_paths = tuple(cfg.ignore_paths) + tuple(ignore_paths or ())
+    effective_scan_nested = (
+        scan_nested
+        if scan_nested is not None
+        else (cfg.scan_nested if cfg.scan_nested is not None else True)
+    )
 
     def _is_ignored(display_path: str) -> bool:
         return any(fnmatch(display_path, pat) for pat in effective_ignore_paths)
@@ -487,6 +584,17 @@ def scan_project(
             )
             if item:
                 report.items.append(item)
+
+    # 2b. Nested monorepo instructions (loaded lazily when agent enters subdirectory)
+    if effective_scan_nested:
+        report.items.extend(
+            _scan_nested_instructions(
+                root_path,
+                home_path,
+                seen_files,
+                max_depth=nested_max_depth,
+            )
+        )
 
     # 3. Project skills
     for pattern, harness in PROJECT_SKILL_GLOBS:
