@@ -85,6 +85,27 @@ def _build_parser() -> argparse.ArgumentParser:
             default=3.0,
             help="Input token price per 1M tokens in USD for cost estimate (default: 3.0).",
         )
+        p.add_argument(
+            "--probe-mcp",
+            action="store_true",
+            help=(
+                "Opt-in: spawn local stdio MCP servers briefly to call tools/list "
+                "and count exact tool-schema tokens."
+            ),
+        )
+        p.add_argument(
+            "--probe-timeout",
+            type=float,
+            default=8.0,
+            help="Per-server timeout in seconds when --probe-mcp is enabled (default: 8.0).",
+        )
+        p.add_argument(
+            "--mcp-schema",
+            action="append",
+            default=[],
+            metavar="NAME=PATH",
+            help="Measure exact tokens for MCP server NAME from a saved tools/list JSON file.",
+        )
 
     scan_p = sub.add_parser("scan", help="Inspect startup context overhead and print diagnostics.")
     _add_scan_args(scan_p)
@@ -104,6 +125,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--fail-on-error",
         action="store_true",
         help="Also exit 1 if any ERROR-severity diagnostic (e.g., CD007 secret leak) is present.",
+    )
+    check_p.add_argument(
+        "--fail-on-warning",
+        action="store_true",
+        help="Also exit 1 if any WARNING or ERROR diagnostic is present.",
     )
 
     sub.add_parser("init-ci", help="Print a ready-to-use GitHub Actions workflow YAML snippet.")
@@ -134,10 +160,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.write(_CI_WORKFLOW_SNIPPET)
         return 0
 
+    schema_map: dict[str, str] = {}
+    for entry in args.mcp_schema:
+        if "=" not in entry:
+            parser.error(f"--mcp-schema expects NAME=PATH, got {entry!r}")
+        srv_name, schema_path = entry.split("=", 1)
+        schema_map[srv_name.strip()] = schema_path.strip()
+
     report = scan_project(
         args.path,
         include_global=args.include_global,
         window_tokens=args.window,
+        probe_mcp=args.probe_mcp,
+        probe_timeout=args.probe_timeout,
+        mcp_schema_files=schema_map or None,
     )
     output = _render(report, args.format, args.top, args.price_per_m)
     sys.stdout.write(output + "\n")
@@ -147,6 +183,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         has_error = args.fail_on_error and any(
             d.severity is Severity.ERROR for d in report.diagnostics
         )
+        has_warning = args.fail_on_warning and any(
+            d.severity in (Severity.ERROR, Severity.WARNING) for d in report.diagnostics
+        )
         if over_budget:
             sys.stderr.write(
                 f"FAIL: Startup context ({report.total_startup_tokens:,} tokens) "
@@ -155,6 +194,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         if has_error:
             sys.stderr.write("FAIL: One or more ERROR-severity diagnostics detected.\n")
+            return 1
+        if has_warning:
+            sys.stderr.write("FAIL: One or more WARNING/ERROR diagnostics detected.\n")
             return 1
     return 0
 

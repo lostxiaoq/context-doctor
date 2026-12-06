@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from context_doctor.mcp_probe import measure_tools_payload, probe_stdio_mcp
 from context_doctor.models import ContextItem, ContextReport, McpServerInfo, SkillSummary
 from context_doctor.tokenizer import count_tokens, tokenizer_backend
 
@@ -249,6 +250,7 @@ def _scan_skill_file(
         description_tokens=desc_tokens,
         body_tokens=body_tokens,
         total_tokens=count_tokens(text),
+        content_hash=_normalize_hash(text),
     )
 
 
@@ -306,6 +308,10 @@ def _parse_mcp_file(
     scope: str,
     harness: str,
     project_key: str | None = None,
+    *,
+    probe_mcp: bool = False,
+    probe_timeout: float = 8.0,
+    schema_files: dict[str, Path] | None = None,
 ) -> list[McpServerInfo]:
     text = _read_text_safe(path)
     if text is None:
@@ -335,12 +341,60 @@ def _parse_mcp_file(
         for name, cfg in mapping.items():
             if not isinstance(cfg, dict):
                 continue
+            srv_name = str(name)
             disabled = bool(cfg.get("disabled", False)) or cfg.get("enabled") is False
             transport, hint = _sanitize_command_hint(cfg)
-            est_tools, est_tokens, token_source = _estimate_mcp_tokens(name, hint, disabled)
+            est_tools, est_tokens, token_source = _estimate_mcp_tokens(srv_name, hint, disabled)
+            top_tools: tuple[tuple[str, int], ...] = ()
+            probe_error: str | None = None
+
+            if not disabled and schema_files and srv_name in schema_files:
+                schema_text = _read_text_safe(schema_files[srv_name])
+                if schema_text is not None:
+                    try:
+                        parsed_schema = json.loads(schema_text)
+                        tools_list = (
+                            parsed_schema.get("tools")
+                            if isinstance(parsed_schema, dict)
+                            else parsed_schema
+                        )
+                        if isinstance(tools_list, list):
+                            measured = measure_tools_payload(tools_list)
+                            est_tools = measured.tool_count
+                            est_tokens = measured.schema_tokens
+                            token_source = "schema-file"
+                            top_tools = measured.top_tools
+                    except json.JSONDecodeError:
+                        probe_error = "Invalid schema JSON"
+            elif not disabled and probe_mcp and transport == "stdio":
+                cmd = cfg.get("command")
+                raw_args = cfg.get("args")
+                raw_env = cfg.get("env")
+                if isinstance(cmd, str) and cmd.strip():
+                    arg_list = (
+                        [str(a) for a in raw_args if isinstance(a, str)]
+                        if isinstance(raw_args, list)
+                        else []
+                    )
+                    env_map = (
+                        {str(k): str(v) for k, v in raw_env.items()}
+                        if isinstance(raw_env, dict)
+                        else None
+                    )
+                    probed = probe_stdio_mcp(
+                        cmd.strip(), arg_list, env_map, timeout=probe_timeout
+                    )
+                    if probed.ok:
+                        est_tools = probed.tool_count
+                        est_tokens = probed.schema_tokens
+                        token_source = "live-probe"
+                        top_tools = probed.top_tools
+                    else:
+                        probe_error = probed.error
+
             servers.append(
                 McpServerInfo(
-                    name=str(name),
+                    name=srv_name,
                     source_path=src,
                     scope=srv_scope,
                     harness=harness,
@@ -350,6 +404,8 @@ def _parse_mcp_file(
                     estimated_tools=est_tools,
                     estimated_tokens=est_tokens,
                     token_source=token_source,
+                    top_tools=top_tools,
+                    probe_error=probe_error,
                 )
             )
     return servers
@@ -362,10 +418,18 @@ def scan_project(
     window_tokens: int = 200_000,
     home_dir: str | Path | None = None,
     run_analysis: bool = True,
+    probe_mcp: bool = False,
+    probe_timeout: float = 8.0,
+    mcp_schema_files: dict[str, str | Path] | None = None,
 ) -> ContextReport:
     """Scan a workspace (and optionally global user agent configs) for startup context overhead."""
     root_path = Path(root).expanduser().resolve()
     home_path = Path(home_dir).expanduser().resolve() if home_dir else Path.home().resolve()
+    resolved_schemas = (
+        {k: Path(v).expanduser().resolve() for k, v in mcp_schema_files.items()}
+        if mcp_schema_files
+        else None
+    )
 
     report = ContextReport(
         root=str(root_path),
@@ -424,7 +488,16 @@ def scan_project(
         candidate = root_path / rel
         if candidate.is_file():
             report.mcp_servers.extend(
-                _parse_mcp_file(candidate, root_path, home_path, "project", harness)
+                _parse_mcp_file(
+                    candidate,
+                    root_path,
+                    home_path,
+                    "project",
+                    harness,
+                    probe_mcp=probe_mcp,
+                    probe_timeout=probe_timeout,
+                    schema_files=resolved_schemas,
+                )
             )
 
     # 5. Optional user-global configs
@@ -474,7 +547,17 @@ def scan_project(
         for candidate, harness, proj_key in global_mcp_files:
             if candidate.is_file():
                 report.mcp_servers.extend(
-                    _parse_mcp_file(candidate, root_path, home_path, "global", harness, proj_key)
+                    _parse_mcp_file(
+                        candidate,
+                        root_path,
+                        home_path,
+                        "global",
+                        harness,
+                        proj_key,
+                        probe_mcp=probe_mcp,
+                        probe_timeout=probe_timeout,
+                        schema_files=resolved_schemas,
+                    )
                 )
 
     # Sort items/skills/mcp deterministically by descending token cost

@@ -84,11 +84,20 @@ def render_terminal(report: ContextReport, *, top_n: int = 10, price_per_m: floa
     if active_mcps:
         lines.append(f"Active MCP Servers ({len(active_mcps)} enabled):")
         for srv in active_mcps[:top_n]:
-            tag = "est" if srv.token_source != "disabled" else "off"
+            exact = srv.token_source in ("live-probe", "schema-file")
+            prefix = " " if exact else "~"
+            tag = "exact" if exact else "est"
+            tok_col = f"{prefix}{srv.estimated_tokens:>6,} tok"
+            meta_col = f"[{srv.harness:<11} {srv.transport:<5}]"
             lines.append(
-                f"  ~{srv.estimated_tokens:>6,} tok  [{srv.harness:<11} {srv.transport:<5}]  "
-                f"{srv.name} ({srv.command_hint}, ~{srv.estimated_tools} tools, {tag})"
+                f"  {tok_col}  {meta_col}  {srv.name} ({srv.command_hint}, "
+                f"{'' if exact else '~'}{srv.estimated_tools} tools, {tag})"
             )
+            if srv.top_tools:
+                top_str = ", ".join(f"{n}={t}" for n, t in srv.top_tools[:3])
+                lines.append(f"             heaviest tools: {top_str}")
+            elif srv.probe_error:
+                lines.append(f"             probe note: {srv.probe_error} (fell back to estimate)")
         lines.append("")
 
     # Skills summary

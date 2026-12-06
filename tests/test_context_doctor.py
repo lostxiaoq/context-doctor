@@ -220,3 +220,139 @@ def test_cli_scan_check_and_init_ci(tmp_path: Path, capsys) -> None:
     assert rc_ci == 0
     ci_out = capsys.readouterr().out
     assert "uvx context-doctor check" in ci_out
+
+
+def test_cd008_detects_duplicate_skills_across_harnesses(tmp_path: Path) -> None:
+    skill_text = (
+        "---\n"
+        "name: deploy-guide\n"
+        "description: Run production deployment checklist and verify rollout.\n"
+        "---\n"
+        "Full steps here.\n"
+    )
+    p1 = tmp_path / ".claude" / "skills" / "deploy-guide" / "SKILL.md"
+    p2 = tmp_path / ".agents" / "skills" / "deploy-guide" / "SKILL.md"
+    p1.parent.mkdir(parents=True)
+    p2.parent.mkdir(parents=True)
+    p1.write_text(skill_text, encoding="utf-8")
+    p2.write_text(skill_text, encoding="utf-8")
+
+    report = scan_project(tmp_path, include_global=False)
+    cd008 = [d for d in report.diagnostics if d.code == "CD008"]
+    assert len(cd008) == 1
+    assert cd008[0].estimated_savings > 0
+
+
+def test_live_stdio_mcp_probe_and_schema_file(tmp_path: Path, capsys) -> None:
+    import sys
+
+    # Minimal mock MCP stdio JSON-RPC 2.0 server written to tmp_path
+    mock_server = tmp_path / "mock_mcp.py"
+    mock_server.write_text(
+        "import json, sys\n"
+        "for raw in sys.stdin:\n"
+        "    msg = json.loads(raw)\n"
+        "    method = msg.get('method')\n"
+        "    if method == 'initialize':\n"
+        "        resp = {\n"
+        "            'jsonrpc': '2.0',\n"
+        "            'id': msg['id'],\n"
+        "            'result': {'protocolVersion': '2024-11-05'},\n"
+        "        }\n"
+        "        sys.stdout.write(json.dumps(resp) + '\\n')\n"
+        "        sys.stdout.flush()\n"
+        "    elif method == 'tools/list':\n"
+        "        tools = [\n"
+        "            {\n"
+        "                'name': 'tiny_ping',\n"
+        "                'description': 'Ping server',\n"
+        "                'inputSchema': {'type': 'object'},\n"
+        "            },\n"
+        "            {\n"
+        "                'name': 'heavy_query',\n"
+        "                'description': 'Run a complex analytical SQL query ' * 20,\n"
+        "                'inputSchema': {\n"
+        "                    'type': 'object',\n"
+        "                    'properties': {'sql': {'type': 'string'}},\n"
+        "                },\n"
+        "            },\n"
+        "        ]\n"
+        "        resp = {'jsonrpc': '2.0', 'id': msg['id'], 'result': {'tools': tools}}\n"
+        "        sys.stdout.write(json.dumps(resp) + '\\n')\n"
+        "        sys.stdout.flush()\n",
+        encoding="utf-8",
+    )
+
+    schema_file = tmp_path / "saved_tools.json"
+    schema_file.write_text(
+        json.dumps(
+            {
+                "tools": [
+                    {
+                        "name": "offline_tool",
+                        "description": "Offline schema test tool",
+                        "inputSchema": {"type": "object"},
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    secret_val = "LIVE_PROBE_SECRET_DO_NOT_LEAK_42"
+    (tmp_path / ".mcp.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "live-demo": {
+                        "command": sys.executable,
+                        "args": [str(mock_server)],
+                        "env": {"API_KEY": secret_val},
+                    },
+                    "offline-demo": {
+                        "command": "npx",
+                        "args": ["-y", "example-server"],
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    rc = main(
+        [
+            "scan",
+            str(tmp_path),
+            "--probe-mcp",
+            "--probe-timeout",
+            "5",
+            "--mcp-schema",
+            f"offline-demo={schema_file}",
+            "--format",
+            "json",
+        ]
+    )
+    assert rc == 0
+    raw_out = capsys.readouterr().out
+    assert secret_val not in raw_out
+
+    parsed = json.loads(raw_out)
+    by_name = {m["name"]: m for m in parsed["mcp_servers"]}
+    assert by_name["live-demo"]["token_source"] == "live-probe"
+    assert by_name["live-demo"]["estimated_tools"] == 2
+    assert by_name["live-demo"]["top_tools"][0]["name"] == "heavy_query"
+    assert by_name["offline-demo"]["token_source"] == "schema-file"
+    assert by_name["offline-demo"]["estimated_tools"] == 1
+
+
+def test_cli_check_fail_on_warning(tmp_path: Path, capsys) -> None:
+    dup = "Shared rule across harnesses.\n" * 40
+    (tmp_path / "CLAUDE.md").write_text(dup, encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text(dup, encoding="utf-8")
+
+    # Under token budget, but CD004 warning triggers --fail-on-warning
+    rc = main(["check", str(tmp_path), "--max-tokens", "50000", "--fail-on-warning"])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "WARNING/ERROR" in err
+

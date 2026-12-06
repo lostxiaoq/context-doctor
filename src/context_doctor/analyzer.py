@@ -243,6 +243,54 @@ def analyze_report(
                 )
             )
 
+    # CD008: Duplicate skills installed across multiple directories / harnesses (aggregated)
+    skills_by_name: dict[str, list[tuple[str, str, int]]] = defaultdict(list)
+    skills_by_hash: dict[str, list[tuple[str, str, int]]] = defaultdict(list)
+    for skill in report.skills:
+        skills_by_name[skill.name.lower()].append(
+            (skill.path, skill.name, skill.description_tokens)
+        )
+        if skill.content_hash:
+            skills_by_hash[skill.content_hash].append(
+                (skill.path, skill.name, skill.description_tokens)
+            )
+
+    reported_skill_sets: set[tuple[str, ...]] = set()
+    dup_groups: list[tuple[int, str, tuple[str, ...]]] = []
+    for group in list(skills_by_hash.values()) + list(skills_by_name.values()):
+        if len(group) <= 1:
+            continue
+        paths_key = tuple(sorted(p for p, _, _ in group))
+        if paths_key in reported_skill_sets:
+            continue
+        reported_skill_sets.add(paths_key)
+        per_copy = max(t for _, _, t in group) + 12
+        savings = per_copy * (len(group) - 1)
+        dup_groups.append((savings, group[0][1], paths_key))
+
+    if dup_groups:
+        dup_groups.sort(key=lambda x: (-x[0], x[1]))
+        total_dup_savings = sum(s for s, _, _ in dup_groups)
+        examples = ", ".join(f"`{name}` ({len(paths)}x)" for _, name, paths in dup_groups[:4])
+        more = f" +{len(dup_groups) - 4} more" if len(dup_groups) > 4 else ""
+        diagnostics.append(
+            Diagnostic(
+                code="CD008",
+                severity=Severity.WARNING,
+                title="Duplicate skills installed in multiple locations",
+                message=(
+                    f"{len(dup_groups)} skill(s) appear in multiple directories "
+                    f"({examples}{more}), adding ~{total_dup_savings:,} redundant startup tokens."
+                ),
+                suggestion=(
+                    "Keep one canonical SKILL.md directory and symlink it across harnesses "
+                    "so startup metadata is not duplicated."
+                ),
+                path=dup_groups[0][2][0],
+                estimated_savings=total_dup_savings,
+            )
+        )
+
     severity_rank = {Severity.ERROR: 0, Severity.WARNING: 1, Severity.INFO: 2}
     diagnostics.sort(key=lambda d: (severity_rank[d.severity], -d.estimated_savings, d.code))
     report.diagnostics = diagnostics

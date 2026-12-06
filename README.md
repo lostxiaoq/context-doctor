@@ -1,5 +1,9 @@
 # context-doctor
 
+[![CI](https://github.com/lostxiaoq/context-doctor/actions/workflows/ci.yml/badge.svg)](https://github.com/lostxiaoq/context-doctor/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+
 **Find out why your AI coding agent burns 25,000+ tokens before you even type "hello".**
 
 `context-doctor` is a zero-dependency, read-only CLI and Python library that audits the hidden **startup context tax** across AI coding agent setups — `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, Cursor `.mdc` rules, Copilot instructions, Agent Skills (`SKILL.md`), and MCP server configurations.
@@ -20,8 +24,9 @@ This silently shrinks your usable context window, degrades instruction-following
 - **Multi-harness discovery** — Claude Code, Codex, Cursor (`.mdc` `alwaysApply` & `globs`-aware), Gemini CLI, GitHub Copilot, Windsurf, Cline, and Antigravity
 - **Startup vs. lazy-loaded separation** — distinguishes `SKILL.md` frontmatter (always loaded) from skill bodies (lazy loaded)
 - **Privacy & secret-safe by design** — read-only; never reads or prints MCP `env` values, auth headers, or URL credentials, and flags accidental plaintext API keys in instruction files by line number only (`CD007`)
-- **Actionable diagnostics (`CD001`–`CD007`)** — catches oversized files, MCP server sprawl, duplicate `CLAUDE.md`/`AGENTS.md` copies, bloated skill descriptions, and pasted code blocks
-- **CI budget gate** — `context-doctor check --max-tokens 8000` with `--format markdown` for PR comments
+- **Actionable diagnostics (`CD001`–`CD008`)** — catches oversized files, MCP server sprawl, duplicate `CLAUDE.md`/`AGENTS.md` copies, bloated skill descriptions, pasted code blocks, plaintext keys, and duplicate cross-harness skills
+- **Opt-in live MCP probing (`--probe-mcp`) & offline schema measurement (`--mcp-schema`)** — measure exact `tools/list` JSON-RPC schema tokens and surface the heaviest tools per server
+- **CI budget gate** — `context-doctor check --max-tokens 8000` (`--fail-on-error`, `--fail-on-warning`) with `--format markdown` for PR comments
 
 ## Quick Start
 
@@ -31,6 +36,12 @@ uvx context-doctor
 
 # Audit the current repo + your global user configs (~/.claude, ~/.codex, ~/.cursor, ~/.gemini)
 context-doctor scan . --global
+
+# Opt-in: probe local stdio MCP servers via JSON-RPC tools/list for exact schema tokens
+context-doctor scan . --probe-mcp --probe-timeout 8
+
+# Or measure exact tokens from a saved tools/list JSON file (offline / CI friendly)
+context-doctor scan . --mcp-schema github=tools_list.json
 
 # Output JSON or a GitHub PR Markdown table
 context-doctor scan . --format json
@@ -63,6 +74,7 @@ pytest
 | `CD005` | Warning | Verbose `SKILL.md` frontmatter `description` (>= 120 tokens loaded on every turn) |
 | `CD006` | Info | 80+ lines of fenced code blocks embedded in always-loaded instructions |
 | `CD007` | Error | Possible plaintext API key / token inside an instruction file (value never printed) |
+| `CD008` | Warning | Duplicate skill (`SKILL.md`) installed across multiple harness directories |
 
 ## Python Library API
 

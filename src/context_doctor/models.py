@@ -44,6 +44,7 @@ class SkillSummary:
     description_tokens: int
     body_tokens: int
     total_tokens: int
+    content_hash: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -62,10 +63,14 @@ class McpServerInfo:
     disabled: bool
     estimated_tools: int
     estimated_tokens: int
-    token_source: str  # "catalog" | "default-heuristic" | "disabled"
+    token_source: str  # "live-probe" | "schema-file" | "catalog" | "default-heuristic" | "disabled"
+    top_tools: tuple[tuple[str, int], ...] = ()
+    probe_error: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        data["top_tools"] = [{"name": n, "tokens": t} for n, t in self.top_tools]
+        return data
 
 
 @dataclass(frozen=True)
