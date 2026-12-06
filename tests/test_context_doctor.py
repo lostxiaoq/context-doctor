@@ -219,7 +219,7 @@ def test_cli_scan_check_and_init_ci(tmp_path: Path, capsys) -> None:
     rc_ci = main(["init-ci"])
     assert rc_ci == 0
     ci_out = capsys.readouterr().out
-    assert "uvx context-doctor check" in ci_out
+    assert "lostxiaoq/context-doctor@v0.3.0" in ci_out
 
 
 def test_cd008_detects_duplicate_skills_across_harnesses(tmp_path: Path) -> None:
@@ -355,4 +355,49 @@ def test_cli_check_fail_on_warning(tmp_path: Path, capsys) -> None:
     assert rc == 1
     err = capsys.readouterr().err
     assert "WARNING/ERROR" in err
+
+
+def test_project_config_toml_controls_budget_and_ignores(tmp_path: Path, capsys) -> None:
+    dup = "Shared rule across harnesses.\n" * 40
+    (tmp_path / "CLAUDE.md").write_text(dup, encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text(dup, encoding="utf-8")
+    (tmp_path / ".context-doctor.toml").write_text(
+        'max_tokens = 2000\nwindow_tokens = 100000\nignore_rules = ["CD004"]\n',
+        encoding="utf-8",
+    )
+
+    rc = main(["check", str(tmp_path), "--fail-on-warning", "--format", "json"])
+    assert rc == 0
+    parsed = json.loads(capsys.readouterr().out)
+    assert parsed["window_tokens"] == 100_000
+    assert all(d["code"] != "CD004" for d in parsed["diagnostics"])
+
+
+def test_diff_and_fix_plan_commands(tmp_path: Path, capsys) -> None:
+    dup = "Always write regression tests before submitting a PR.\n" * 40
+    (tmp_path / "CLAUDE.md").write_text(dup, encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text(dup, encoding="utf-8")
+
+    # Capture baseline JSON
+    assert main(["scan", str(tmp_path), "--format", "json"]) == 0
+    before_path = tmp_path / "before.json"
+    before_path.write_text(capsys.readouterr().out, encoding="utf-8")
+
+    # fix-plan suggests read-only symlink without modifying files
+    assert main(["fix-plan", str(tmp_path)]) == 0
+    plan_out = capsys.readouterr().out
+    assert "ln -sfn AGENTS.md CLAUDE.md" in plan_out
+    assert (tmp_path / "CLAUDE.md").is_file() and not (tmp_path / "CLAUDE.md").is_symlink()
+
+    # Trim CLAUDE.md and compare before vs after
+    (tmp_path / "CLAUDE.md").write_text("See AGENTS.md.\n", encoding="utf-8")
+    assert main(["scan", str(tmp_path), "--format", "json"]) == 0
+    after_path = tmp_path / "after.json"
+    after_path.write_text(capsys.readouterr().out, encoding="utf-8")
+
+    assert main(["diff", str(before_path), str(after_path), "--format", "markdown"]) == 0
+    diff_md = capsys.readouterr().out
+    assert "## context-doctor Diff" in diff_md
+    assert "Resolved Diagnostics" in diff_md
+
 

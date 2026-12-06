@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
 
 from context_doctor import __version__
+from context_doctor.config import load_project_config
+from context_doctor.diff import diff_report_files, render_diff_markdown, render_diff_terminal
+from context_doctor.fix_plan import build_fix_plan, render_fix_plan
 from context_doctor.models import Severity
 from context_doctor.report import render_json, render_markdown, render_terminal
 from context_doctor.scanner import scan_project
@@ -29,9 +33,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - name: Enforce startup context token budget
-        run: uvx context-doctor check . --max-tokens 8000 --format markdown
+      - uses: lostxiaoq/context-doctor@v0.3.0
+        with:
+          max-tokens: 8000
+          fail-on-error: true
 """
 
 
@@ -47,7 +52,6 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command")
 
-    # Shared flags helper
     def _add_scan_args(p: argparse.ArgumentParser) -> None:
         p.add_argument(
             "path",
@@ -64,8 +68,8 @@ def _build_parser() -> argparse.ArgumentParser:
         p.add_argument(
             "--window",
             type=int,
-            default=200_000,
-            help="Model context window size in tokens (default: 200000).",
+            default=None,
+            help="Model context window size in tokens (default: config or 200000).",
         )
         p.add_argument(
             "--format",
@@ -82,7 +86,7 @@ def _build_parser() -> argparse.ArgumentParser:
         p.add_argument(
             "--price-per-m",
             type=float,
-            default=3.0,
+            default=None,
             help="Input token price per 1M tokens in USD for cost estimate (default: 3.0).",
         )
         p.add_argument(
@@ -106,6 +110,13 @@ def _build_parser() -> argparse.ArgumentParser:
             metavar="NAME=PATH",
             help="Measure exact tokens for MCP server NAME from a saved tools/list JSON file.",
         )
+        p.add_argument(
+            "--ignore-rule",
+            action="append",
+            default=[],
+            metavar="CODE",
+            help="Suppress a diagnostic rule code (e.g., --ignore-rule CD006). Repeatable.",
+        )
 
     scan_p = sub.add_parser("scan", help="Inspect startup context overhead and print diagnostics.")
     _add_scan_args(scan_p)
@@ -118,8 +129,8 @@ def _build_parser() -> argparse.ArgumentParser:
     check_p.add_argument(
         "--max-tokens",
         type=int,
-        default=12_000,
-        help="Maximum allowed startup tokens before exiting 1 (default: 12000).",
+        default=None,
+        help="Maximum allowed startup tokens before exiting 1 (default: config or 12000).",
     )
     check_p.add_argument(
         "--fail-on-error",
@@ -130,6 +141,31 @@ def _build_parser() -> argparse.ArgumentParser:
         "--fail-on-warning",
         action="store_true",
         help="Also exit 1 if any WARNING or ERROR diagnostic is present.",
+    )
+
+    diff_p = sub.add_parser(
+        "diff",
+        help="Compare two saved `context-doctor scan --format json` reports.",
+    )
+    diff_p.add_argument("before", help="Path to baseline JSON report.")
+    diff_p.add_argument("after", help="Path to new JSON report.")
+    diff_p.add_argument(
+        "--format",
+        choices=("terminal", "json", "markdown"),
+        default="terminal",
+        help="Output format (default: terminal).",
+    )
+
+    fix_p = sub.add_parser(
+        "fix-plan",
+        help="Print read-only symlink commands to deduplicate identical instructions and skills.",
+    )
+    fix_p.add_argument("path", nargs="?", default=".", help="Project directory to inspect.")
+    fix_p.add_argument(
+        "--global",
+        dest="include_global",
+        action="store_true",
+        help="Also inspect user-global configs (~/.claude, ~/.codex, ~/.cursor, ~/.gemini).",
     )
 
     sub.add_parser("init-ci", help="Print a ready-to-use GitHub Actions workflow YAML snippet.")
@@ -149,8 +185,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     raw_args = list(sys.argv[1:] if argv is None else argv)
 
-    # Convenience: default to `scan` when invoked as `context-doctor` or `context-doctor /path`
-    top_level = ("scan", "check", "init-ci", "-h", "--help", "--version")
+    top_level = ("scan", "check", "diff", "fix-plan", "init-ci", "-h", "--help", "--version")
     if not raw_args or raw_args[0] not in top_level:
         raw_args = ["scan", *raw_args]
 
@@ -160,12 +195,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.write(_CI_WORKFLOW_SNIPPET)
         return 0
 
+    if args.command == "diff":
+        diff = diff_report_files(args.before, args.after)
+        if args.format == "json":
+            sys.stdout.write(json.dumps(diff.to_dict(), indent=2, ensure_ascii=False) + "\n")
+        elif args.format == "markdown":
+            sys.stdout.write(render_diff_markdown(diff) + "\n")
+        else:
+            sys.stdout.write(render_diff_terminal(diff) + "\n")
+        return 0
+
+    if args.command == "fix-plan":
+        report = scan_project(args.path, include_global=args.include_global)
+        actions = build_fix_plan(report)
+        sys.stdout.write(render_fix_plan(actions) + "\n")
+        return 0
+
+    cfg = load_project_config(args.path)
     schema_map: dict[str, str] = {}
     for entry in args.mcp_schema:
         if "=" not in entry:
             parser.error(f"--mcp-schema expects NAME=PATH, got {entry!r}")
         srv_name, schema_path = entry.split("=", 1)
         schema_map[srv_name.strip()] = schema_path.strip()
+
+    price = args.price_per_m if args.price_per_m is not None else (cfg.price_per_m or 3.0)
 
     report = scan_project(
         args.path,
@@ -174,12 +228,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         probe_mcp=args.probe_mcp,
         probe_timeout=args.probe_timeout,
         mcp_schema_files=schema_map or None,
+        ignore_rules=set(args.ignore_rule),
     )
-    output = _render(report, args.format, args.top, args.price_per_m)
+    output = _render(report, args.format, args.top, price)
     sys.stdout.write(output + "\n")
 
     if args.command == "check":
-        over_budget = report.total_startup_tokens > args.max_tokens
+        max_tokens = (
+            args.max_tokens
+            if args.max_tokens is not None
+            else (cfg.max_tokens if cfg.max_tokens is not None else 12_000)
+        )
+        over_budget = report.total_startup_tokens > max_tokens
         has_error = args.fail_on_error and any(
             d.severity is Severity.ERROR for d in report.diagnostics
         )
@@ -189,7 +249,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if over_budget:
             sys.stderr.write(
                 f"FAIL: Startup context ({report.total_startup_tokens:,} tokens) "
-                f"exceeds --max-tokens {args.max_tokens:,}.\n"
+                f"exceeds --max-tokens {max_tokens:,}.\n"
             )
             return 1
         if has_error:

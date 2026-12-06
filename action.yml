@@ -1,0 +1,92 @@
+name: "context-doctor"
+description: "Audit AI coding agent startup context token overhead (CLAUDE.md, AGENTS.md, Cursor, Skills, MCP) and enforce token budgets in CI."
+author: "lostxiaoq"
+branding:
+  icon: "activity"
+  color: "blue"
+
+inputs:
+  path:
+    description: "Directory to audit (relative to workspace root)."
+    required: false
+    default: "."
+  max-tokens:
+    description: "Maximum allowed startup tokens before failing the check."
+    required: false
+    default: "12000"
+  window:
+    description: "Model context window size in tokens."
+    required: false
+    default: "200000"
+  fail-on-error:
+    description: "Fail when any ERROR-severity diagnostic (e.g. CD007 secret leak) is present."
+    required: false
+    default: "true"
+  fail-on-warning:
+    description: "Fail when any WARNING or ERROR diagnostic is present."
+    required: false
+    default: "false"
+  write-summary:
+    description: "Append Markdown report to GITHUB_STEP_SUMMARY."
+    required: false
+    default: "true"
+
+outputs:
+  total-tokens:
+    description: "Total startup token overhead."
+    value: ${{ steps.audit.outputs.total_tokens }}
+  grade:
+    description: "Context health grade (A-F)."
+    value: ${{ steps.audit.outputs.grade }}
+  health-score:
+    description: "Context health score (0-100)."
+    value: ${{ steps.audit.outputs.health_score }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run context-doctor
+      id: audit
+      shell: bash
+      env:
+        CD_ACTION_PATH: ${{ github.action_path }}
+        CD_TARGET: ${{ inputs.path }}
+        CD_MAX_TOKENS: ${{ inputs.max-tokens }}
+        CD_WINDOW: ${{ inputs.window }}
+        CD_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+        CD_FAIL_ON_WARNING: ${{ inputs.fail-on-warning }}
+        CD_WRITE_SUMMARY: ${{ inputs.write-summary }}
+      run: |
+        set -euo pipefail
+        export PYTHONPATH="${CD_ACTION_PATH}/src${PYTHONPATH:+:${PYTHONPATH}}"
+        JSON_OUT="$(mktemp)"
+        MD_OUT="$(mktemp)"
+
+        python3 -m context_doctor scan "${CD_TARGET}" --window "${CD_WINDOW}" --format json > "${JSON_OUT}"
+        python3 -m context_doctor scan "${CD_TARGET}" --window "${CD_WINDOW}" --format markdown > "${MD_OUT}"
+
+        if [ "${CD_WRITE_SUMMARY}" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          cat "${MD_OUT}" >> "${GITHUB_STEP_SUMMARY}"
+        fi
+
+        python3 - "${JSON_OUT}" <<'PY' >> "${GITHUB_OUTPUT}"
+        import json, sys
+        data = json.load(open(sys.argv[1], encoding="utf-8"))
+        s = data["summary"]
+        print(f"total_tokens={s['total_startup_tokens']}")
+        print(f"grade={s['grade']}")
+        print(f"health_score={s['health_score']}")
+        PY
+
+        EXTRA_ARGS=()
+        if [ "${CD_FAIL_ON_ERROR}" = "true" ]; then
+          EXTRA_ARGS+=(--fail-on-error)
+        fi
+        if [ "${CD_FAIL_ON_WARNING}" = "true" ]; then
+          EXTRA_ARGS+=(--fail-on-warning)
+        fi
+
+        python3 -m context_doctor check "${CD_TARGET}" \
+          --window "${CD_WINDOW}" \
+          --max-tokens "${CD_MAX_TOKENS}" \
+          "${EXTRA_ARGS[@]}"

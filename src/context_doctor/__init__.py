@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from context_doctor.analyzer import analyze_report
+from context_doctor.config import ProjectConfig, load_project_config
+from context_doctor.diff import ReportDiff, diff_report_dicts, diff_report_files
+from context_doctor.fix_plan import SymlinkAction, build_fix_plan, render_fix_plan
 from context_doctor.mcp_probe import McpProbeResult, measure_tools_payload, probe_stdio_mcp
 from context_doctor.models import (
     ContextItem,
@@ -21,14 +24,22 @@ __all__ = [
     "Diagnostic",
     "McpProbeResult",
     "McpServerInfo",
+    "ProjectConfig",
+    "ReportDiff",
     "Severity",
     "SkillSummary",
+    "SymlinkAction",
     "analyze_report",
+    "build_fix_plan",
     "count_tokens",
+    "diff_report_dicts",
+    "diff_report_files",
+    "load_project_config",
     "measure_tools_payload",
     "probe_stdio_mcp",
+    "render_fix_plan",
     "scan_project",
     "tokenizer_backend",
 ]
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"

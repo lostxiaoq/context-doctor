@@ -6,10 +6,12 @@ import hashlib
 import json
 import os
 import re
+from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from context_doctor.config import load_project_config
 from context_doctor.mcp_probe import measure_tools_payload, probe_stdio_mcp
 from context_doctor.models import ContextItem, ContextReport, McpServerInfo, SkillSummary
 from context_doctor.tokenizer import count_tokens, tokenizer_backend
@@ -415,16 +417,32 @@ def scan_project(
     root: str | Path = ".",
     *,
     include_global: bool = False,
-    window_tokens: int = 200_000,
+    window_tokens: int | None = None,
     home_dir: str | Path | None = None,
     run_analysis: bool = True,
     probe_mcp: bool = False,
     probe_timeout: float = 8.0,
     mcp_schema_files: dict[str, str | Path] | None = None,
+    ignore_rules: set[str] | frozenset[str] | None = None,
+    ignore_paths: tuple[str, ...] | list[str] | None = None,
 ) -> ContextReport:
     """Scan a workspace (and optionally global user agent configs) for startup context overhead."""
     root_path = Path(root).expanduser().resolve()
     home_path = Path(home_dir).expanduser().resolve() if home_dir else Path.home().resolve()
+    cfg = load_project_config(root_path)
+    effective_window = (
+        window_tokens
+        if window_tokens is not None
+        else (cfg.window_tokens if cfg.window_tokens is not None else 200_000)
+    )
+    effective_ignore_rules = frozenset(cfg.ignore_rules) | frozenset(
+        r.upper() for r in (ignore_rules or ())
+    )
+    effective_ignore_paths = tuple(cfg.ignore_paths) + tuple(ignore_paths or ())
+
+    def _is_ignored(display_path: str) -> bool:
+        return any(fnmatch(display_path, pat) for pat in effective_ignore_paths)
+
     resolved_schemas = (
         {k: Path(v).expanduser().resolve() for k, v in mcp_schema_files.items()}
         if mcp_schema_files
@@ -434,7 +452,7 @@ def scan_project(
     report = ContextReport(
         root=str(root_path),
         include_global=include_global,
-        window_tokens=window_tokens,
+        window_tokens=effective_window,
         tokenizer=tokenizer_backend(),
     )
 
@@ -560,6 +578,11 @@ def scan_project(
                     )
                 )
 
+    # Apply configured ignore_paths filter
+    if effective_ignore_paths:
+        report.items = [i for i in report.items if not _is_ignored(i.path)]
+        report.skills = [s for s in report.skills if not _is_ignored(s.path)]
+
     # Sort items/skills/mcp deterministically by descending token cost
     report.items.sort(key=lambda i: (-i.tokens, i.path))
     report.skills.sort(key=lambda s: (-s.description_tokens, s.name))
@@ -568,6 +591,11 @@ def scan_project(
     if run_analysis:
         from context_doctor.analyzer import analyze_report
 
-        analyze_report(report, root_path=root_path, home_path=home_path)
+        analyze_report(
+            report,
+            root_path=root_path,
+            home_path=home_path,
+            ignore_rules=effective_ignore_rules,
+        )
 
     return report

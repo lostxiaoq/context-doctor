@@ -33,6 +33,7 @@ def analyze_report(
     *,
     root_path: Path | None = None,
     home_path: Path | None = None,
+    ignore_rules: frozenset[str] | set[str] | None = None,
 ) -> list[Diagnostic]:
     """Populate and return actionable diagnostics on ``report``."""
     diagnostics: list[Diagnostic] = []
@@ -290,6 +291,10 @@ def analyze_report(
                 estimated_savings=total_dup_savings,
             )
         )
+
+    ignored = frozenset(r.upper() for r in (ignore_rules or ()))
+    if ignored:
+        diagnostics = [d for d in diagnostics if d.code.upper() not in ignored]
 
     severity_rank = {Severity.ERROR: 0, Severity.WARNING: 1, Severity.INFO: 2}
     diagnostics.sort(key=lambda d: (severity_rank[d.severity], -d.estimated_savings, d.code))
