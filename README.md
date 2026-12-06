@@ -147,6 +147,10 @@ for d in report.diagnostics:
     print(d.code, d.severity.value, d.title)
 ```
 
+## Companion Tool
+
+- **[`mcp-vet`](https://github.com/lostxiaoq/mcp-vet)** — Zero-dependency TypeScript linter (`go vet` for MCP servers) that validates MCP tool schemas (`MV001`–`MV014`) across Claude, OpenAI, and Gemini, probes stdio & Streamable HTTP/SSE endpoints, and diffs breaking schema changes in CI.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
