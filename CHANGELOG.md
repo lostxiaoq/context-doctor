@@ -2,6 +2,12 @@
 
 All notable changes to `context-doctor` are documented in this file.
 
+## [0.6.0] - 2026-12-06
+
+### Added
+- **Streamable HTTP / SSE remote MCP probing (`probe_http_mcp`)**: `--probe-mcp` now also probes remote `http` and `sse` MCP servers over Python stdlib `urllib.request`, supporting both `application/json` and `text/event-stream` responses, `mcp-session-id` header tracking, request-time `${ENV_VAR}` header expansion, and strict credential/URL redaction.
+- **Multi-repository workspace audit (`context-doctor workspace`)**: Scans immediate child repositories under a workspace directory and prints a comparative startup-budget leaderboard in terminal, JSON, or Markdown formats (with `--include-empty` and `--fail-on-error`).
+
 ## [0.5.0] - 2026-12-06
 
 ### Added

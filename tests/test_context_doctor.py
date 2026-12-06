@@ -216,10 +216,12 @@ def test_cli_scan_check_and_init_ci(tmp_path: Path, capsys) -> None:
     assert "exceeds --max-tokens" in err_text
 
     # init-ci outputs GitHub Actions snippet
+    from context_doctor import __version__
+
     rc_ci = main(["init-ci"])
     assert rc_ci == 0
     ci_out = capsys.readouterr().out
-    assert "lostxiaoq/context-doctor@v0.5.0" in ci_out
+    assert f"lostxiaoq/context-doctor@v{__version__}" in ci_out
 
 
 def test_cd008_detects_duplicate_skills_across_harnesses(tmp_path: Path) -> None:
@@ -562,6 +564,169 @@ def test_explain_command_lists_and_details_rules(capsys) -> None:
 
     assert main(["explain", "CD999"]) == 1
     assert "Unknown rule code" in capsys.readouterr().err
+
+
+def test_probe_http_mcp_json_sse_env_headers_and_redaction(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from context_doctor import probe_http_mcp, sanitize_url_for_display
+
+    state: dict[str, object] = {"mode": "json", "saw_session": False, "saw_auth": False}
+
+    class _MockMcpHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            if self.headers.get("Authorization") == "Bearer test-live-token":
+                state["saw_auth"] = True
+            method = body.get("method")
+            if method == "initialize":
+                payload = json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}},
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("mcp-session-id", "sess-cd-06")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            if method == "notifications/initialized":
+                self.send_response(202)
+                self.end_headers()
+                return
+            if method == "tools/list":
+                if self.headers.get("mcp-session-id") == "sess-cd-06":
+                    state["saw_session"] = True
+                rpc = json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {
+                            "tools": [
+                                {
+                                    "name": "query_docs",
+                                    "description": "Search indexed API documentation pages.",
+                                    "inputSchema": {
+                                        "type": "object",
+                                        "properties": {"q": {"type": "string"}},
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                )
+                if state["mode"] == "sse":
+                    raw = f"event: message\ndata: {rpc}\n\n".encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                else:
+                    raw = rpc.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _MockMcpHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        endpoint = f"http://127.0.0.1:{port}/mcp"
+        monkeypatch.setenv("CD_TEST_MCP_TOKEN", "test-live-token")
+
+        # Integration via .mcp.json + scan_project(probe_mcp=True)
+        (tmp_path / ".mcp.json").write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "remote-docs": {
+                            "url": endpoint,
+                            "headers": {"Authorization": "Bearer ${CD_TEST_MCP_TOKEN}"},
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        report = scan_project(tmp_path, probe_mcp=True, probe_timeout=5.0)
+        assert len(report.mcp_servers) == 1
+        srv = report.mcp_servers[0]
+        assert srv.token_source == "live-probe"
+        assert srv.estimated_tools == 1
+        assert srv.estimated_tokens > 0
+        assert srv.top_tools[0][0] == "query_docs"
+        assert state["saw_session"] is True
+        assert state["saw_auth"] is True
+
+        # SSE response mode
+        state["mode"] = "sse"
+        sse_res = probe_http_mcp(endpoint, timeout=5.0)
+        assert sse_res.ok is True
+        assert sse_res.tool_count == 1
+
+        # Reject non-HTTP(S) schemes & redact URLs
+        bad_scheme = probe_http_mcp("file:///etc/passwd")
+        assert bad_scheme.ok is False
+        assert (
+            sanitize_url_for_display("https://u:pw@mcp.example.com:8443/v1/mcp?key=abc#top")
+            == "https://mcp.example.com:8443/v1/mcp"
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_workspace_command_ranks_projects_and_gates_errors(tmp_path: Path, capsys) -> None:
+    heavy = tmp_path / "repo-heavy"
+    heavy.mkdir()
+    (heavy / "CLAUDE.md").write_text(
+        "Follow architecture rules carefully. " * 200, encoding="utf-8"
+    )
+
+    clean = tmp_path / "repo-clean"
+    clean.mkdir()
+    (clean / "AGENTS.md").write_text("# Clean Repo\nShort instructions.\n", encoding="utf-8")
+
+    empty = tmp_path / "repo-empty"
+    empty.mkdir()
+    (empty / "README.md").write_text("# Just a readme\n", encoding="utf-8")
+
+    # Default excludes empty repos and ranks repo-heavy first
+    rc = main(["workspace", str(tmp_path), "--format", "json"])
+    assert rc == 0
+    ws_data = json.loads(capsys.readouterr().out)
+    assert ws_data["summary"]["project_count"] == 2
+    assert [p["name"] for p in ws_data["projects"]] == ["repo-heavy", "repo-clean"]
+
+    # --include-empty includes repo-empty; markdown & terminal render cleanly
+    assert main(["workspace", str(tmp_path), "--include-empty", "--format", "markdown"]) == 0
+    md = capsys.readouterr().out
+    assert "repo-empty" in md and "## context-doctor Workspace Report" in md
+
+    assert main(["workspace", str(tmp_path)]) == 0
+    term = capsys.readouterr().out
+    assert "context-doctor workspace" in term and "repo-heavy" in term
+
+    # Adding a plaintext key triggers --fail-on-error
+    (clean / "AGENTS.md").write_text(
+        "# Leak\nAPI_KEY=ghp_" + "7" * 30 + "\n", encoding="utf-8"
+    )
+    assert main(["workspace", str(tmp_path), "--fail-on-error"]) == 1
+    captured = capsys.readouterr()
+    assert "ERROR-severity diagnostics" in captured.err
+
 
 
 

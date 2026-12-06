@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 from context_doctor.analyzer import analyze_report
 from context_doctor.badge import render_badge_json, render_badge_svg
 from context_doctor.config import ProjectConfig, load_project_config
 from context_doctor.diff import ReportDiff, diff_report_dicts, diff_report_files
 from context_doctor.fix_plan import SymlinkAction, build_fix_plan, render_fix_plan
-from context_doctor.mcp_probe import McpProbeResult, measure_tools_payload, probe_stdio_mcp
+from context_doctor.mcp_probe import (
+    McpProbeResult,
+    measure_tools_payload,
+    probe_http_mcp,
+    probe_stdio_mcp,
+    sanitize_url_for_display,
+)
 from context_doctor.models import (
     ContextItem,
     ContextReport,
@@ -22,6 +28,14 @@ from context_doctor.rules import RULE_CATALOG, RuleSpec, render_rule_detail, ren
 from context_doctor.sarif import render_sarif
 from context_doctor.scanner import scan_project
 from context_doctor.tokenizer import count_tokens, tokenizer_backend
+from context_doctor.workspace import (
+    WorkspaceProjectSummary,
+    WorkspaceReport,
+    render_workspace_json,
+    render_workspace_markdown,
+    render_workspace_terminal,
+    scan_workspace,
+)
 
 __all__ = [
     "ContextItem",
@@ -36,6 +50,8 @@ __all__ = [
     "Severity",
     "SkillSummary",
     "SymlinkAction",
+    "WorkspaceProjectSummary",
+    "WorkspaceReport",
     "__version__",
     "analyze_report",
     "build_fix_plan",
@@ -44,6 +60,7 @@ __all__ = [
     "diff_report_files",
     "load_project_config",
     "measure_tools_payload",
+    "probe_http_mcp",
     "probe_stdio_mcp",
     "render_badge_json",
     "render_badge_svg",
@@ -51,6 +68,11 @@ __all__ = [
     "render_rule_detail",
     "render_rules_table",
     "render_sarif",
+    "render_workspace_json",
+    "render_workspace_markdown",
+    "render_workspace_terminal",
+    "sanitize_url_for_display",
     "scan_project",
+    "scan_workspace",
     "tokenizer_backend",
 ]

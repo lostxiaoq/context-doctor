@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from context_doctor.config import load_project_config
-from context_doctor.mcp_probe import measure_tools_payload, probe_stdio_mcp
+from context_doctor.mcp_probe import measure_tools_payload, probe_http_mcp, probe_stdio_mcp
 from context_doctor.models import ContextItem, ContextReport, McpServerInfo, SkillSummary
 from context_doctor.tokenizer import count_tokens, tokenizer_backend
 
@@ -475,6 +475,25 @@ def _parse_mcp_file(
                     )
                     probed = probe_stdio_mcp(
                         cmd.strip(), arg_list, env_map, timeout=probe_timeout
+                    )
+                    if probed.ok:
+                        est_tools = probed.tool_count
+                        est_tokens = probed.schema_tokens
+                        token_source = "live-probe"
+                        top_tools = probed.top_tools
+                    else:
+                        probe_error = probed.error
+            elif not disabled and probe_mcp and transport in ("http", "sse"):
+                url_val = cfg.get("url") or cfg.get("serverUrl") or cfg.get("httpUrl")
+                raw_headers = cfg.get("headers")
+                if isinstance(url_val, str) and url_val.strip():
+                    header_map = (
+                        {str(k): str(v) for k, v in raw_headers.items()}
+                        if isinstance(raw_headers, dict)
+                        else None
+                    )
+                    probed = probe_http_mcp(
+                        url_val.strip(), header_map, timeout=probe_timeout
                     )
                     if probed.ok:
                         est_tools = probed.tool_count

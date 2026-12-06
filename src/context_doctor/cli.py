@@ -18,6 +18,12 @@ from context_doctor.report import render_json, render_markdown, render_terminal
 from context_doctor.rules import render_rule_detail, render_rules_table
 from context_doctor.sarif import render_sarif
 from context_doctor.scanner import scan_project
+from context_doctor.workspace import (
+    render_workspace_json,
+    render_workspace_markdown,
+    render_workspace_terminal,
+    scan_workspace,
+)
 
 _CI_WORKFLOW_SNIPPET = f"""name: Context Budget Check
 
@@ -97,8 +103,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "--probe-mcp",
             action="store_true",
             help=(
-                "Opt-in: spawn local stdio MCP servers briefly to call tools/list "
-                "and count exact tool-schema tokens."
+                "Opt-in: probe local stdio and remote Streamable HTTP/SSE MCP servers via "
+                "tools/list to count exact tool-schema tokens."
             ),
         )
         p.add_argument(
@@ -223,6 +229,50 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Optional rule code (e.g. CD007 or CD010). Omit to list all rules.",
     )
 
+    ws_p = sub.add_parser(
+        "workspace",
+        help="Scan all child repositories under a workspace directory and rank startup budgets.",
+    )
+    ws_p.add_argument(
+        "path",
+        nargs="?",
+        default=".",
+        help="Parent workspace directory containing project repositories (default: current dir).",
+    )
+    ws_p.add_argument(
+        "--format",
+        choices=("terminal", "json", "markdown"),
+        default="terminal",
+        help="Output format (default: terminal).",
+    )
+    ws_p.add_argument(
+        "--window",
+        type=int,
+        default=None,
+        help="Model context window size in tokens (default: per-project config or 200000).",
+    )
+    ws_p.add_argument(
+        "--include-empty",
+        action="store_true",
+        help="Include child directories that have no detected AI agent configs.",
+    )
+    ws_p.add_argument(
+        "--probe-mcp",
+        action="store_true",
+        help="Opt-in: probe local stdio and remote HTTP/SSE MCP servers across workspace repos.",
+    )
+    ws_p.add_argument(
+        "--probe-timeout",
+        type=float,
+        default=8.0,
+        help="Per-server timeout in seconds when --probe-mcp is enabled (default: 8.0).",
+    )
+    ws_p.add_argument(
+        "--fail-on-error",
+        action="store_true",
+        help="Exit 1 if any audited child repository has an ERROR-severity diagnostic.",
+    )
+
     sub.add_parser("init-ci", help="Print a ready-to-use GitHub Actions workflow YAML snippet.")
 
     return parser
@@ -249,6 +299,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "fix-plan",
         "badge",
         "explain",
+        "workspace",
         "init-ci",
         "-h",
         "--help",
@@ -258,6 +309,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         raw_args = ["scan", *raw_args]
 
     args = parser.parse_args(raw_args)
+
+    if args.command == "workspace":
+        ws_report = scan_workspace(
+            args.path,
+            window_tokens=args.window,
+            include_empty=args.include_empty,
+            probe_mcp=args.probe_mcp,
+            probe_timeout=args.probe_timeout,
+        )
+        if args.format == "json":
+            ws_out = render_workspace_json(ws_report)
+        elif args.format == "markdown":
+            ws_out = render_workspace_markdown(ws_report)
+        else:
+            ws_out = render_workspace_terminal(ws_report)
+        sys.stdout.write(ws_out + "\n")
+        if args.fail_on_error and ws_report.projects_with_errors > 0:
+            sys.stderr.write(
+                f"FAIL: {ws_report.projects_with_errors} workspace project(s) have "
+                "ERROR-severity diagnostics.\n"
+            )
+            return 1
+        return 0
 
     if args.command == "init-ci":
         sys.stdout.write(_CI_WORKFLOW_SNIPPET)

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "context-doctor"
-version = "0.5.0"
+version = "0.6.0"
 description = "Audit startup token overhead, bloat, duplicates, and MCP tax across AI coding agent configs (CLAUDE.md, AGENTS.md, Cursor, Skills, MCP)."
 readme = "README.md"
 license = "MIT"

@@ -1,22 +1,28 @@
-"""Opt-in live MCP stdio JSON-RPC 2.0 prober for exact tool-schema token measurement.
+"""Opt-in live MCP JSON-RPC 2.0 probers (stdio & Streamable HTTP/SSE).
 
 This module is ONLY invoked when the caller explicitly passes ``probe_mcp=True`` (CLI
 ``--probe-mcp``). It performs the standard MCP ``initialize`` -> ``notifications/initialized``
--> ``tools/list`` handshake over stdio with a strict wall-clock timeout and NEVER stores or
-returns environment variables or command secrets.
+-> ``tools/list`` handshake with a strict wall-clock timeout and NEVER stores or returns
+environment variables, auth headers, or URL credentials.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import select
 import subprocess
 import time
 from dataclasses import dataclass
 from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse, urlunparse
+from urllib.request import Request, urlopen
 
 from context_doctor.tokenizer import count_tokens
+
+_ENV_PLACEHOLDER_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
 @dataclass(frozen=True)
@@ -152,7 +158,7 @@ def probe_stdio_mcp(
             "params": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
-                "clientInfo": {"name": "context-doctor", "version": "0.2.0"},
+                "clientInfo": {"name": "context-doctor", "version": "0.6.0"},
             },
         }
         proc.stdin.write(_encode_jsonrpc(init_req))
@@ -204,3 +210,160 @@ def probe_stdio_mcp(
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait(timeout=1.0)
+
+
+def sanitize_url_for_display(raw_url: str) -> str:
+    """Strip credentials, query parameters, and fragments from a URL before display."""
+    parsed = urlparse(raw_url)
+    if not parsed.scheme or not parsed.netloc:
+        return "<invalid-url>"
+    host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{parsed.port}" if parsed.port else host
+    return urlunparse((parsed.scheme, netloc, parsed.path, "", "", ""))
+
+
+def _expand_header_env(value: str) -> tuple[str, bool]:
+    """Expand ``${ENV_VAR}`` placeholders using ``os.environ``; report if any were missing."""
+    missing = False
+
+    def _replace(match: re.Match[str]) -> str:
+        nonlocal missing
+        env_val = os.environ.get(match.group(1))
+        if env_val is None:
+            missing = True
+            return ""
+        return env_val
+
+    expanded = _ENV_PLACEHOLDER_RE.sub(_replace, value)
+    return expanded, not missing
+
+
+def _parse_rpc_http_body(
+    content_type: str,
+    body_text: str,
+    expected_id: int,
+) -> dict[str, Any] | None:
+    """Parse either ``application/json`` or ``text/event-stream`` (SSE) JSON-RPC payloads."""
+    if "text/event-stream" in content_type.lower():
+        last_match: dict[str, Any] | None = None
+        for raw_line in body_text.splitlines():
+            line = raw_line.strip()
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if not payload or payload == "[DONE]":
+                continue
+            try:
+                parsed = json.loads(payload)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict):
+                if parsed.get("id") == expected_id:
+                    return parsed
+                last_match = parsed
+        return last_match
+
+    try:
+        parsed = json.loads(body_text)
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def probe_http_mcp(
+    url: str,
+    headers: dict[str, str] | None = None,
+    *,
+    timeout: float = 8.0,
+) -> McpProbeResult:
+    """Probe a Streamable HTTP / SSE MCP server via ``initialize`` + ``tools/list``.
+
+    Supports both ``application/json`` and ``text/event-stream`` responses, propagates
+    ``mcp-session-id`` across requests, expands ``${ENV_VAR}`` header placeholders at
+    request time only, and never includes secrets or query strings in error messages.
+    """
+    parsed_url = urlparse(url.strip())
+    if parsed_url.scheme.lower() not in ("http", "https") or not parsed_url.netloc:
+        return McpProbeResult(ok=False, error="Only http:// and https:// MCP URLs can be probed")
+
+    safe_url = sanitize_url_for_display(url.strip())
+    req_headers: dict[str, str] = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }
+    if headers:
+        for k, v in headers.items():
+            if not isinstance(k, str) or not isinstance(v, str):
+                continue
+            expanded, resolved = _expand_header_env(v)
+            if not resolved:
+                return McpProbeResult(
+                    ok=False,
+                    error=f"Header {k} references an unset environment variable",
+                )
+            req_headers[k] = expanded
+
+    def _post(
+        payload: dict[str, Any],
+        extra_headers: dict[str, str],
+    ) -> tuple[int, str, str | None, str]:
+        data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        req = Request(url.strip(), data=data, headers=extra_headers, method="POST")
+        with urlopen(req, timeout=timeout) as resp:  # noqa: S310 (scheme validated above)
+            status = getattr(resp, "status", 200)
+            ctype = resp.headers.get("Content-Type", "")
+            session_id = resp.headers.get("mcp-session-id")
+            body = resp.read().decode("utf-8", errors="replace")
+            return status, ctype, session_id, body
+
+    try:
+        init_req = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "context-doctor", "version": "0.6.0"},
+            },
+        }
+        _, init_ctype, session_id, init_body = _post(init_req, req_headers)
+        if init_body.strip():
+            init_resp = _parse_rpc_http_body(init_ctype, init_body, 1)
+            if init_resp and "error" in init_resp:
+                return McpProbeResult(ok=False, error="Server returned error on initialize")
+
+        session_headers = dict(req_headers)
+        if session_id:
+            session_headers["mcp-session-id"] = session_id
+
+        # Best-effort initialized notification (servers often reply 202/204)
+        try:
+            _post({"jsonrpc": "2.0", "method": "notifications/initialized"}, session_headers)
+        except (HTTPError, URLError, TimeoutError, OSError):
+            pass
+
+        list_req = {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
+        _, list_ctype, _, list_body = _post(list_req, session_headers)
+        list_resp = _parse_rpc_http_body(list_ctype, list_body, 2)
+        if list_resp is None:
+            return McpProbeResult(ok=False, error="Unexpected non-JSON tools/list response")
+        if "error" in list_resp:
+            return McpProbeResult(ok=False, error="Server returned error on tools/list")
+
+        result = list_resp.get("result")
+        tools = result.get("tools") if isinstance(result, dict) else None
+        if not isinstance(tools, list):
+            return McpProbeResult(ok=False, error="Unexpected tools/list response shape")
+        return measure_tools_payload(tools)
+    except HTTPError as exc:
+        return McpProbeResult(ok=False, error=f"HTTP {exc.code} from {safe_url}")
+    except TimeoutError:
+        return McpProbeResult(ok=False, error=f"Timed out probing {safe_url} ({timeout}s)")
+    except URLError as exc:
+        reason = exc.reason.__class__.__name__ if exc.reason else "URLError"
+        return McpProbeResult(ok=False, error=f"Connection failed ({reason}) for {safe_url}")
+    except OSError as exc:
+        return McpProbeResult(ok=False, error=f"HTTP probe failed: {exc.__class__.__name__}")
