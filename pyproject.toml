@@ -1,0 +1,67 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "context-doctor"
+version = "0.1.0"
+description = "Audit startup token overhead, bloat, duplicates, and MCP tax across AI coding agent configs (CLAUDE.md, AGENTS.md, Cursor, Skills, MCP)."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [
+  { name = "lostxiaoq", email = "laixiaoquan@gmail.com" },
+]
+keywords = [
+  "ai",
+  "llm",
+  "claude-code",
+  "codex",
+  "cursor",
+  "mcp",
+  "context-window",
+  "tokens",
+  "cli",
+  "developer-tools",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Quality Assurance",
+  "Topic :: Utilities",
+]
+dependencies = []
+
+[project.optional-dependencies]
+tiktoken = ["tiktoken>=0.7.0"]
+dev = ["pytest>=8.0.0", "ruff>=0.6.0"]
+
+[project.scripts]
+context-doctor = "context_doctor.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/lostxiaoq/context-doctor"
+Repository = "https://github.com/lostxiaoq/context-doctor"
+Issues = "https://github.com/lostxiaoq/context-doctor/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/context_doctor"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

@@ -1,0 +1,249 @@
+"""Diagnostic rules that turn raw token counts into actionable diet recommendations."""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from pathlib import Path
+
+from context_doctor.models import ContextReport, Diagnostic, Severity
+
+# Patterns for accidental plaintext secrets inside instruction/rule files.
+# We NEVER capture or print the matched secret value — only the rule label and line number.
+_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("OpenAI / Anthropic API key", re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}\b")),
+    ("GitHub personal access token", re.compile(r"\b(?:ghp|gho|ghu|ghs)_[A-Za-z0-9]{20,}\b")),
+    ("GitHub fine-grained token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{30,}\b")),
+    ("AWS access key ID", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("Private key PEM block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
+)
+
+
+def _resolve_item_path(display_path: str, root_path: Path, home_path: Path) -> Path:
+    if display_path.startswith("~/"):
+        return home_path / display_path[2:]
+    p = Path(display_path)
+    if p.is_absolute():
+        return p
+    return root_path / p
+
+
+def analyze_report(
+    report: ContextReport,
+    *,
+    root_path: Path | None = None,
+    home_path: Path | None = None,
+) -> list[Diagnostic]:
+    """Populate and return actionable diagnostics on ``report``."""
+    diagnostics: list[Diagnostic] = []
+    root = root_path or Path(report.root)
+    home = home_path or Path.home()
+
+    # CD001: Oversized always-loaded instruction/rule file
+    for item in report.items:
+        if not item.always_loaded:
+            continue
+        if item.tokens >= 5_000:
+            diagnostics.append(
+                Diagnostic(
+                    code="CD001",
+                    severity=Severity.ERROR,
+                    title="Oversized always-loaded instruction file",
+                    message=(
+                        f"{item.path} consumes ~{item.tokens:,} tokens ({item.lines} lines) "
+                        "on every single session start."
+                    ),
+                    suggestion=(
+                        "Keep root instructions under ~1,500–2,000 tokens. Move deep reference "
+                        "docs into on-demand files or skills and link to them."
+                    ),
+                    path=item.path,
+                    estimated_savings=max(0, item.tokens - 1_500),
+                )
+            )
+        elif item.tokens >= 2_500:
+            diagnostics.append(
+                Diagnostic(
+                    code="CD001",
+                    severity=Severity.WARNING,
+                    title="Large always-loaded instruction file",
+                    message=(
+                        f"{item.path} consumes ~{item.tokens:,} tokens ({item.lines} lines) "
+                        "at session startup."
+                    ),
+                    suggestion=(
+                        "Trim verbose examples or move topic-specific guidance into path-scoped "
+                        "rules or lazy-loaded skills."
+                    ),
+                    path=item.path,
+                    estimated_savings=max(0, item.tokens - 1_500),
+                )
+            )
+
+    # CD002: Total startup token budget warning/error
+    total = report.total_startup_tokens
+    pct = report.window_utilization_pct
+    if total >= 30_000 or pct >= 15.0:
+        diagnostics.append(
+            Diagnostic(
+                code="CD002",
+                severity=Severity.ERROR,
+                title="Heavy startup context tax",
+                message=(
+                    f"Startup overhead is ~{total:,} tokens ({pct:.1f}% of a "
+                    f"{report.window_tokens:,}-token window) before the first user prompt."
+                ),
+                suggestion=(
+                    "Disable rarely used MCP servers, shrink oversized instruction files, and "
+                    "tighten verbose skill descriptions."
+                ),
+                estimated_savings=max(0, total - 12_000),
+            )
+        )
+    elif total >= 15_000 or pct >= 7.5:
+        diagnostics.append(
+            Diagnostic(
+                code="CD002",
+                severity=Severity.WARNING,
+                title="Elevated startup context tax",
+                message=(
+                    f"Startup overhead is ~{total:,} tokens ({pct:.1f}% of a "
+                    f"{report.window_tokens:,}-token window)."
+                ),
+                suggestion=(
+                    "Review top MCP servers and instruction files below to reclaim headroom."
+                ),
+                estimated_savings=max(0, total - 10_000),
+            )
+        )
+
+    # CD003: Too many active MCP servers
+    active_mcps = [m for m in report.mcp_servers if not m.disabled]
+    if len(active_mcps) >= 6:
+        top_names = ", ".join(m.name for m in active_mcps[:4])
+        diagnostics.append(
+            Diagnostic(
+                code="CD003",
+                severity=Severity.WARNING if len(active_mcps) < 10 else Severity.ERROR,
+                title="MCP server sprawl",
+                message=(
+                    f"{len(active_mcps)} active MCP servers inject an estimated "
+                    f"~{report.mcp_startup_tokens:,} tokens of tool schemas (top: {top_names})."
+                ),
+                suggestion=(
+                    "Disable unused MCP servers globally, scope project-specific servers to "
+                    ".mcp.json, or enable tool allowlists / lazy tool loading."
+                ),
+                estimated_savings=report.mcp_startup_tokens // 2,
+            )
+        )
+
+    # CD004: Duplicate always-loaded instruction files (exact normalized content match)
+    by_hash: dict[str, list[str]] = defaultdict(list)
+    hash_tokens: dict[str, int] = {}
+    for item in report.items:
+        if item.always_loaded and item.tokens >= 100:
+            by_hash[item.content_hash].append(item.path)
+            hash_tokens[item.content_hash] = item.tokens
+
+    for content_hash, paths in by_hash.items():
+        if len(paths) > 1:
+            tok = hash_tokens[content_hash]
+            diagnostics.append(
+                Diagnostic(
+                    code="CD004",
+                    severity=Severity.WARNING,
+                    title="Duplicate instruction files detected",
+                    message=(
+                        f"Identical content (~{tok:,} tokens each) appears in: "
+                        + ", ".join(paths)
+                    ),
+                    suggestion=(
+                        "Keep one canonical file (e.g. AGENTS.md) and symlink or reference it "
+                        "instead of duplicating instructions across harnesses."
+                    ),
+                    path=paths[0],
+                    estimated_savings=tok * (len(paths) - 1),
+                )
+            )
+
+    # CD005: Bloated skill frontmatter description (loaded on EVERY turn!)
+    bloated_skills = [s for s in report.skills if s.description_tokens >= 120]
+    if bloated_skills:
+        worst = bloated_skills[0]
+        excess = sum(max(0, s.description_tokens - 60) for s in bloated_skills)
+        diagnostics.append(
+            Diagnostic(
+                code="CD005",
+                severity=Severity.WARNING,
+                title="Verbose skill frontmatter descriptions",
+                message=(
+                    f"{len(bloated_skills)} skill(s) have frontmatter descriptions >= 120 tokens "
+                    f"(largest: `{worst.name}` at ~{worst.description_tokens} tokens). "
+                    "Skill descriptions are injected at startup even when the skill is unused."
+                ),
+                suggestion=(
+                    "Keep each SKILL.md `description` to 1–2 concise trigger sentences (~30–60 "
+                    "tokens) and move detailed usage instructions into the lazy-loaded body."
+                ),
+                path=worst.path,
+                estimated_savings=excess,
+            )
+        )
+
+    # CD006: Heavy code blocks embedded directly in always-loaded instructions
+    for item in report.items:
+        if item.always_loaded and item.code_block_lines >= 80:
+            diagnostics.append(
+                Diagnostic(
+                    code="CD006",
+                    severity=Severity.INFO,
+                    title="Large fenced code blocks in startup instructions",
+                    message=(
+                        f"{item.path} contains {item.code_block_lines} lines inside fenced code "
+                        "blocks that are loaded every session."
+                    ),
+                    suggestion=(
+                        "Replace long inline snippets with a short pointer to the actual source "
+                        "or example file in the repo."
+                    ),
+                    path=item.path,
+                    estimated_savings=item.code_block_lines * 8,
+                )
+            )
+
+    # CD007: Accidental plaintext secret inside instruction/rule file
+    for item in report.items:
+        real_path = _resolve_item_path(item.path, root, home)
+        try:
+            text = real_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        hits: list[str] = []
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            for label, pattern in _SECRET_PATTERNS:
+                if pattern.search(line):
+                    hits.append(f"{label} (line {lineno})")
+                    break
+        if hits:
+            diagnostics.append(
+                Diagnostic(
+                    code="CD007",
+                    severity=Severity.ERROR,
+                    title="Possible plaintext secret in instruction file",
+                    message=(
+                        f"{item.path} matched secret pattern(s): {', '.join(hits[:3])}. "
+                        "Values are intentionally redacted."
+                    ),
+                    suggestion=(
+                        "Remove raw credentials from instruction files immediately, rotate the "
+                        "exposed key, and reference environment variables instead."
+                    ),
+                    path=item.path,
+                )
+            )
+
+    severity_rank = {Severity.ERROR: 0, Severity.WARNING: 1, Severity.INFO: 2}
+    diagnostics.sort(key=lambda d: (severity_rank[d.severity], -d.estimated_savings, d.code))
+    report.diagnostics = diagnostics
+    return diagnostics
