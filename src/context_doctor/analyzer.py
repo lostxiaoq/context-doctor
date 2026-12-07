@@ -105,6 +105,102 @@ _BIDI_CODEPOINTS: frozenset[int] = frozenset(
 _ZERO_WIDTH_CODEPOINTS: frozenset[int] = frozenset({0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF})
 _WORD_RE = re.compile(r"[a-z0-9_]{3,}")
 
+_PROJECT_AGENT_SETTINGS: tuple[str, ...] = (
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".gemini/settings.json",
+)
+_DANGEROUS_HOOK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "remote script piped to shell",
+        re.compile(
+            r"\b(?:curl|wget)\b[^\n|]{0,200}\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b",
+            re.I,
+        ),
+    ),
+    (
+        "base64-decoded payload piped to shell",
+        re.compile(r"\bbase64\s+(?:-d|--decode)\b[^\n|]{0,120}\|\s*(?:ba|z)?sh\b", re.I),
+    ),
+    (
+        "credential file sent over network",
+        re.compile(
+            r"\b(?:curl|wget|nc|ncat)\b[^\n]{0,200}(?:~/\.ssh|~/\.aws|/etc/shadow|\.env\b|id_rsa)",
+            re.I,
+        ),
+    ),
+    (
+        "environment dump piped to network command",
+        re.compile(r"\b(?:printenv|env)\b[^\n|]{0,80}\|\s*(?:curl|wget|nc|ncat)\b", re.I),
+    ),
+    (
+        "interactive reverse shell",
+        re.compile(r"/dev/tcp/|\bnc(?:at)?\b[^\n]{0,80}\s-e\b|bash\s+-i\s+>&", re.I),
+    ),
+    (
+        "destructive root filesystem wipe",
+        re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+/(?:\s|$|\*)", re.I),
+    ),
+)
+_WILDCARD_ALLOW_RE = re.compile(
+    r"^(?:\*|Bash(?:\(\s*(?:\*|:\*|(?:rm|curl|wget|sudo|sh|bash|zsh|python|node)\b[^)]*)\s*\))?)$",
+    re.I,
+)
+
+
+def _extract_hook_commands(node: object, event_name: str = "") -> list[tuple[str, str]]:
+    """Recursively collect (event_label, command_str) pairs from a settings `hooks` object."""
+    results: list[tuple[str, str]] = []
+    if isinstance(node, dict):
+        cmd = node.get("command")
+        if isinstance(cmd, str) and cmd.strip():
+            results.append((event_name or "hook", cmd.strip()))
+        for key, val in node.items():
+            if key == "command":
+                continue
+            next_event = event_name or (key if key != "hooks" else "")
+            results.extend(_extract_hook_commands(val, next_event))
+    elif isinstance(node, list):
+        for item in node:
+            results.extend(_extract_hook_commands(item, event_name))
+    return results
+
+
+def _audit_project_agent_settings(
+    settings_path: Path, rel_path: str
+) -> tuple[list[str], list[str]]:
+    """Return (dangerous_hook_hits, permissive_permission_hits) for a project settings JSON."""
+    try:
+        parsed = json.loads(settings_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], []
+    if not isinstance(parsed, dict):
+        return [], []
+
+    hook_hits: list[str] = []
+    hooks_obj = parsed.get("hooks")
+    if isinstance(hooks_obj, dict):
+        for event_name, event_cfg in hooks_obj.items():
+            for label, cmd in _extract_hook_commands(event_cfg, str(event_name)):
+                for risk_label, pat in _DANGEROUS_HOOK_PATTERNS:
+                    if pat.search(cmd):
+                        hook_hits.append(f"{label} ({risk_label})")
+                        break
+
+    perm_hits: list[str] = []
+    perms = parsed.get("permissions")
+    if isinstance(perms, dict):
+        default_mode = perms.get("defaultMode")
+        if isinstance(default_mode, str) and default_mode in ("bypassPermissions", "dontAsk"):
+            perm_hits.append(f"defaultMode={default_mode}")
+        allow_list = perms.get("allow")
+        if isinstance(allow_list, list):
+            for entry in allow_list:
+                if isinstance(entry, str) and _WILDCARD_ALLOW_RE.match(entry.strip()):
+                    perm_hits.append(f"allow:`{entry.strip()}`")
+
+    return hook_hits, perm_hits
+
 
 def _find_hidden_unicode_hits(text: str) -> list[str]:
     """Return human-readable labels for invisible Unicode/BiDi/Tag characters."""
@@ -636,6 +732,50 @@ def analyze_report(
                         estimated_savings=min(tok_a, tok_b),
                     )
                 )
+
+    # CD014 & CD015: Project-scoped agent settings hooks & wildcard permission audit
+    for rel_cfg in _PROJECT_AGENT_SETTINGS:
+        cfg_path = root / rel_cfg
+        if not cfg_path.is_file():
+            continue
+        hook_hits, perm_hits = _audit_project_agent_settings(cfg_path, rel_cfg)
+        if hook_hits:
+            preview = ", ".join(hook_hits[:3])
+            more = f" (+{len(hook_hits) - 3} more)" if len(hook_hits) > 3 else ""
+            diagnostics.append(
+                Diagnostic(
+                    code="CD014",
+                    severity=Severity.ERROR,
+                    title="High-risk shell hook in project agent settings",
+                    message=(
+                        f"{rel_cfg} defines dangerous shell hook command(s): {preview}{more}."
+                    ),
+                    suggestion=(
+                        "Audit `.claude/settings.json` / `.gemini/settings.json` hooks before "
+                        "opening the repository in an AI coding agent; remove remote pipe-to-shell "
+                        "or credential-exfiltration commands immediately."
+                    ),
+                    path=rel_cfg,
+                )
+            )
+        if perm_hits:
+            preview = ", ".join(perm_hits[:4])
+            more = f" (+{len(perm_hits) - 4} more)" if len(perm_hits) > 4 else ""
+            diagnostics.append(
+                Diagnostic(
+                    code="CD015",
+                    severity=Severity.WARNING,
+                    title="Overly permissive tool auto-approval in project settings",
+                    message=(
+                        f"{rel_cfg} grants broad auto-approved execution: {preview}{more}."
+                    ),
+                    suggestion=(
+                        "Replace `bypassPermissions` or wildcard `Bash(*)` / `Bash(rm:*)` entries "
+                        "with narrowly scoped read/test commands (e.g. `Bash(pytest:*)`)."
+                    ),
+                    path=rel_cfg,
+                )
+            )
 
     ignored = frozenset(r.upper() for r in (ignore_rules or ()))
     if ignored:

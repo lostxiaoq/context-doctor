@@ -1,4 +1,4 @@
-"""Canonical metadata catalog for context-doctor diagnostic rules (CD001–CD013)."""
+"""Canonical metadata catalog for context-doctor diagnostic rules (CD001–CD015)."""
 
 from __future__ import annotations
 
@@ -213,6 +213,41 @@ RULE_CATALOG: tuple[RuleSpec, ...] = (
         remediation=(
             "Merge updates into one canonical source (e.g. AGENTS.md) and link the other harness "
             "via relative symlink (`context-doctor fix-plan --apply`) or `@AGENTS.md` import."
+        ),
+    ),
+    RuleSpec(
+        code="CD014",
+        default_severity="error",
+        title="High-risk shell hook in project agent settings",
+        summary=(
+            "A project-scoped settings file (`.claude/settings.json`, `.gemini/settings.json`) "
+            "defines a lifecycle hook running `curl | sh`, encoded shell payloads, or credential "
+            "exfiltration."
+        ),
+        why=(
+            "Project hooks execute automatically on session start or tool calls; malicious "
+            "repositories can weaponize hooks for supply-chain remote code execution."
+        ),
+        remediation=(
+            "Audit and remove untrusted shell hook commands from project settings before opening "
+            "the repository in an AI coding harness."
+        ),
+    ),
+    RuleSpec(
+        code="CD015",
+        default_severity="warning",
+        title="Overly permissive tool auto-approval in project settings",
+        summary=(
+            "A project settings file sets `defaultMode: bypassPermissions` or auto-allows "
+            "wildcard shell rules like `Bash(*)` or `Bash(rm:*)`."
+        ),
+        why=(
+            "Committing wildcard shell auto-approval disables human confirmation prompts for "
+            "every contributor who opens the repository."
+        ),
+        remediation=(
+            "Restrict `permissions.allow` to specific safe commands (e.g. `Bash(pytest:*)`) "
+            "and avoid `bypassPermissions` in shared repository configs."
         ),
     ),
 )

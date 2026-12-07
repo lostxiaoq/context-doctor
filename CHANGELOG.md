@@ -2,6 +2,12 @@
 
 All notable changes to `context-doctor` are documented in this file.
 
+## [1.1.0] - 2026-12-07
+
+### Added
+- **Project Agent Hook Security Audit (`CD014`, ERROR)**: Audits project-scoped `.claude/settings.json`, `.claude/settings.local.json`, and `.gemini/settings.json` lifecycle `hooks` (`SessionStart`, `PreToolUse`, `PostToolUse`, etc.) for supply-chain RCE and exfiltration patterns (`curl | sh`, `base64 -d | sh`, `printenv | curl`, `~/.ssh`/`~/.aws`/`.env` network sends, reverse shells, `rm -rf /`), with zero false positives on normal formatter/linter/test hooks.
+- **Project Permission Wildcard Audit (`CD015`, WARNING)**: Flags `defaultMode: bypassPermissions` / `dontAsk` and dangerous wildcard shell auto-approvals (`Bash(*)`, `Bash(rm:*)`, `Bash(curl:*)`, `Bash(sudo:*)`, `*`) committed in project agent settings while allowing scoped entries like `Bash(pytest:*)` and `Read`.
+
 ## [1.0.0] - 2026-12-07
 
 ### Added

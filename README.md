@@ -26,12 +26,12 @@ This silently shrinks your usable context window, degrades instruction-following
 - **Multi-harness discovery** — Claude Code, Codex, Cursor (`.mdc` `alwaysApply` & `globs`-aware), Gemini CLI, GitHub Copilot, Windsurf, Cline, and Antigravity
 - **Startup vs. lazy-loaded separation** — distinguishes `SKILL.md` frontmatter (always loaded) from skill bodies (lazy loaded)
 - **Privacy & secret-safe by design** — read-only; never reads or prints MCP `env` values, auth headers, or URL credentials, and flags accidental plaintext API keys in instruction files by line number only (`CD007`)
-- **Actionable diagnostics (`CD001`–`CD013`)** — catches oversized files, MCP server sprawl, duplicate (`CD004`) and drifted cross-harness (`CD013`) `CLAUDE.md`/`AGENTS.md` mirrors, bloated skill descriptions, pasted code blocks, plaintext keys in instructions (`CD007`) and project `.mcp.json` (`CD010`), hidden Unicode / BiDi Trojan Source smuggling (`CD012`), duplicate cross-harness skills, oversized monorepo nested instructions (`CD009`), and stale/broken `@file` imports & relative links (`CD011`)
+- **Actionable diagnostics (`CD001`–`CD015`)** — catches oversized files, MCP server sprawl, duplicate (`CD004`) and drifted cross-harness (`CD013`) `CLAUDE.md`/`AGENTS.md` mirrors, bloated skill descriptions, pasted code blocks, plaintext keys in instructions (`CD007`) and project `.mcp.json` (`CD010`), hidden Unicode / BiDi Trojan Source smuggling (`CD012`), malicious `.claude/settings.json` / `.gemini/settings.json` shell hooks (`CD014`) and wildcard `Bash(*)` / `bypassPermissions` auto-approvals (`CD015`), duplicate cross-harness skills, oversized monorepo nested instructions (`CD009`), and stale/broken `@file` imports & relative links (`CD011`)
 - **Monorepo nested instruction discovery** — bounded, pruned discovery of subdirectory `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` files (tracked as lazy/on-demand context and audited by `CD009`; opt out with `--no-nested`)
 - **Opt-in live MCP probing (`--probe-mcp`) & offline schema measurement (`--mcp-schema`)** — probe both local **stdio** and remote **Streamable HTTP / SSE** MCP servers via JSON-RPC `tools/list` (with `${ENV_VAR}` header expansion & URL redaction) to measure exact schema tokens and surface the heaviest tools per server
 - **Multi-repo workspace leaderboard (`context-doctor workspace`)** — scan all child repositories under a parent workspace directory and rank them by startup token tax, MCP count, and error count (terminal, JSON, or Markdown)
 - **Section-level Markdown token profiler (`context-doctor profile`)** — break down `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, and rule files heading-by-heading with token flame-bars, exact line ranges, and fenced code-block shares (works on an entire repo or a single file)
-- **Reusable GitHub Action (`uses: lostxiaoq/context-doctor@v1.0.0`) & native `pre-commit` hook** — drop-in PR budget gate with `$GITHUB_STEP_SUMMARY` reports, step outputs, and local pre-commit protection
+- **Reusable GitHub Action (`uses: lostxiaoq/context-doctor@v1.1.0`) & native `pre-commit` hook** — drop-in PR budget gate with `$GITHUB_STEP_SUMMARY` reports, step outputs, and local pre-commit protection
 - **Interactive offline HTML X-Ray dashboard (`--format html --output report.html`)**, **SARIF 2.1.0 (`--format sarif`)**, **README badges (`context-doctor badge`)**, & **built-in rule docs (`context-doctor explain`)** — explore startup tokens, filter diagnostics, and search MCP/skill inventory in any browser with zero external assets
 - **Before/after diff (`context-doctor diff`) & read-only dedup planner (`context-doctor fix-plan`)** — track token deltas across refactors and generate safe symlink commands to deduplicate instructions/skills
 - **Repo config (`context-doctor init` → `.context-doctor.toml` / `[tool.context-doctor]`)** — auto-calibrate `max_tokens`, `window_tokens`, `price_per_m`, `scan_nested`, `ignore_rules`, and `ignore_paths` once for your team
@@ -98,7 +98,7 @@ context-doctor init-ci
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: lostxiaoq/context-doctor@v1.0.0
+- uses: lostxiaoq/context-doctor@v1.1.0
   with:
     max-tokens: 8000
     fail-on-error: true
@@ -109,7 +109,7 @@ context-doctor init-ci
 ```yaml
 repos:
   - repo: https://github.com/lostxiaoq/context-doctor
-    rev: v1.0.0
+    rev: v1.1.0
     hooks:
       - id: context-doctor
         args: ["--max-tokens", "8000", "--fail-on-error"]
@@ -151,6 +151,8 @@ pytest
 | `CD011` | Warning | Broken `@file` import or relative Markdown doc link inside an instruction/rule file |
 | `CD012` | Error | Hidden zero-width, BiDi Trojan Source (`U+202E`), or Unicode Tag characters in an instruction/rule file |
 | `CD013` | Warning | Drifted cross-harness instruction mirrors (e.g. `CLAUDE.md` & `AGENTS.md` with 60–99% vocabulary overlap) |
+| `CD014` | Error | High-risk shell hook (`curl \| sh`, reverse shell, credential exfil) in project `.claude/settings.json` or `.gemini/settings.json` |
+| `CD015` | Warning | Overly permissive `bypassPermissions` or wildcard `Bash(*)` / `Bash(rm:*)` auto-approval in project agent settings |
 
 ## Python Library API
 

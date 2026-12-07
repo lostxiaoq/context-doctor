@@ -265,7 +265,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     explain_p = sub.add_parser(
         "explain",
-        help="List all diagnostic rules (CD001–CD013) or explain a specific rule code.",
+        help="List all diagnostic rules (CD001–CD015) or explain a specific rule code.",
     )
     explain_p.add_argument(
         "code",
