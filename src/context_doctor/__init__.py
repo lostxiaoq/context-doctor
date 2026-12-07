@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
 
 from context_doctor.analyzer import analyze_report
 from context_doctor.badge import render_badge_json, render_badge_svg
@@ -32,6 +32,16 @@ from context_doctor.models import (
     Severity,
     SkillSummary,
 )
+from context_doctor.profiler import (
+    FileProfile,
+    ProfileReport,
+    SectionProfile,
+    profile_markdown_text,
+    profile_target,
+    render_profile_json,
+    render_profile_markdown,
+    render_profile_terminal,
+)
 from context_doctor.rules import RULE_CATALOG, RuleSpec, render_rule_detail, render_rules_table
 from context_doctor.sarif import render_sarif
 from context_doctor.scanner import scan_project
@@ -50,12 +60,15 @@ __all__ = [
     "ContextItem",
     "ContextReport",
     "Diagnostic",
+    "FileProfile",
     "McpProbeResult",
     "McpServerInfo",
+    "ProfileReport",
     "ProjectConfig",
     "RULE_CATALOG",
     "ReportDiff",
     "RuleSpec",
+    "SectionProfile",
     "Severity",
     "SkillSummary",
     "SymlinkAction",
@@ -72,11 +85,16 @@ __all__ = [
     "measure_tools_payload",
     "probe_http_mcp",
     "probe_stdio_mcp",
+    "profile_markdown_text",
+    "profile_target",
     "render_apply_outcomes",
     "render_badge_json",
     "render_badge_svg",
     "render_fix_plan",
     "render_html",
+    "render_profile_json",
+    "render_profile_markdown",
+    "render_profile_terminal",
     "render_rule_detail",
     "render_rules_table",
     "render_sarif",

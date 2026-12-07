@@ -20,6 +20,12 @@ from context_doctor.fix_plan import (
 )
 from context_doctor.html_report import render_html
 from context_doctor.models import Severity
+from context_doctor.profiler import (
+    profile_target,
+    render_profile_json,
+    render_profile_markdown,
+    render_profile_terminal,
+)
 from context_doctor.report import render_json, render_markdown, render_terminal
 from context_doctor.rules import render_rule_detail, render_rules_table
 from context_doctor.sarif import render_sarif
@@ -268,6 +274,47 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Optional rule code (e.g. CD007 or CD010). Omit to list all rules.",
     )
 
+    prof_p = sub.add_parser(
+        "profile",
+        help="Profile instruction/rule Markdown files section-by-section to pinpoint token bloat.",
+    )
+    prof_p.add_argument(
+        "path",
+        nargs="?",
+        default=".",
+        help="Project directory or a single Markdown file (e.g. CLAUDE.md).",
+    )
+    prof_p.add_argument(
+        "--global",
+        dest="include_global",
+        action="store_true",
+        help="Also include user-global instruction/rule files when profiling a directory.",
+    )
+    prof_p.add_argument(
+        "--top",
+        type=int,
+        default=15,
+        help="Maximum number of heaviest sections to display (default: 15).",
+    )
+    prof_p.add_argument(
+        "--min-tokens",
+        type=int,
+        default=0,
+        help="Only include sections with at least this many tokens (default: 0).",
+    )
+    prof_p.add_argument(
+        "--format",
+        choices=("terminal", "json", "markdown"),
+        default="terminal",
+        help="Output format (default: terminal).",
+    )
+    prof_p.add_argument(
+        "--output",
+        default=None,
+        metavar="FILE",
+        help="Optional file path to write the rendered profile instead of stdout.",
+    )
+
     ws_p = sub.add_parser(
         "workspace",
         help="Scan all child repositories under a workspace directory and rank startup budgets.",
@@ -340,6 +387,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "fix-plan",
         "badge",
         "explain",
+        "profile",
         "workspace",
         "init-ci",
         "-h",
@@ -350,6 +398,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         raw_args = ["scan", *raw_args]
 
     args = parser.parse_args(raw_args)
+
+    if args.command == "profile":
+        prof_report = profile_target(
+            args.path,
+            include_global=args.include_global,
+            min_tokens=args.min_tokens,
+        )
+        if args.format == "json":
+            prof_out = render_profile_json(prof_report)
+        elif args.format == "markdown":
+            prof_out = render_profile_markdown(prof_report, top_n=args.top)
+        else:
+            prof_out = render_profile_terminal(prof_report, top_n=args.top)
+        if args.output:
+            out_path = Path(args.output)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(prof_out + "\n", encoding="utf-8")
+        else:
+            sys.stdout.write(prof_out + "\n")
+        return 0
 
     if args.command == "workspace":
         ws_report = scan_workspace(

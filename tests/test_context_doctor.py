@@ -832,6 +832,100 @@ def test_model_preset_sets_window_and_pricing(tmp_path: Path, capsys) -> None:
     assert "$15.00/1M" in term
 
 
+def test_profile_markdown_ignores_fenced_headings_and_tracks_code_share(tmp_path: Path) -> None:
+    from context_doctor import profile_markdown_text
+
+    doc = (
+        "---\n"
+        "description: Cursor always-apply rule\n"
+        "alwaysApply: true\n"
+        "---\n"
+        "# Team Guide\n"
+        "Short intro.\n\n"
+        "## Heavy Code Examples\n"
+        "```python\n"
+        "# Not a markdown heading inside code!\n"
+        + (
+            "def example_handler(payload: dict) -> dict:\n"
+            "    return {'ok': True, 'data': payload}\n"
+        )
+        * 20
+        + "```\n\n"
+        "## Concise Checklist\n"
+        "- Run pytest before pushing.\n"
+    )
+    fp = profile_markdown_text(doc, "CLAUDE.md")
+    headings = [s.heading for s in fp.sections]
+    assert headings == [
+        "(frontmatter)",
+        "# Team Guide",
+        "## Heavy Code Examples",
+        "## Concise Checklist",
+    ]
+    heavy = fp.sections[2]
+    assert heavy.tokens > fp.sections[3].tokens
+    assert heavy.code_pct >= 60.0
+    assert heavy.start_line == 8
+
+
+def test_profile_cli_supports_project_single_file_min_tokens_and_formats(
+    tmp_path: Path, capsys
+) -> None:
+    (tmp_path / "CLAUDE.md").write_text(
+        "# Core Rules\n"
+        "Keep diffs focused.\n\n"
+        "## Long Architecture Essay\n"
+        + ("Always validate schemas before calling remote tools and log structured errors.\n" * 40),
+        encoding="utf-8",
+    )
+    (tmp_path / "AGENTS.md").write_text(
+        "# Agent Playbook\n"
+        "## Code Snippets\n"
+        "```bash\n"
+        + ("echo 'running integration check for service'\n" * 35)
+        + "```\n",
+        encoding="utf-8",
+    )
+
+    # Whole project JSON profile
+    assert main(["profile", str(tmp_path), "--format", "json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["total_files"] == 2
+    assert data["top_sections"][0]["heading"] == "## Long Architecture Essay"
+    assert data["top_sections"][0]["file"] == "CLAUDE.md"
+
+    # Terminal flame-bar + code-heavy tip
+    assert main(["profile", str(tmp_path), "--top", "5"]) == 0
+    term = capsys.readouterr().out
+    assert "context-doctor profile" in term
+    assert "## Long Architecture Essay" in term
+    assert "[code " in term
+    assert "Tip:" in term
+
+    # Single-file Markdown profile written to --output with --min-tokens filter
+    out_md = tmp_path / "out" / "profile.md"
+    assert (
+        main(
+            [
+                "profile",
+                str(tmp_path / "CLAUDE.md"),
+                "--min-tokens",
+                "100",
+                "--format",
+                "markdown",
+                "--output",
+                str(out_md),
+            ]
+        )
+        == 0
+    )
+    md = out_md.read_text(encoding="utf-8")
+    assert "### context-doctor Section Profile" in md
+    assert "## Long Architecture Essay" in md
+    assert "# Core Rules" not in md
+
+
+
 
 
 

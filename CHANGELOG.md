@@ -2,6 +2,11 @@
 
 All notable changes to `context-doctor` are documented in this file.
 
+## [0.9.0] - 2026-12-07
+
+### Added
+- **Section-Level Markdown Token Profiler (`context-doctor profile`)**: Breaks down `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, and rule files heading-by-heading (tracking YAML frontmatter and ignoring `#` comments inside fenced code blocks) with Unicode flame-bars, exact line ranges (`file:Lstart-Lend`), total/per-file token shares, and fenced code-block percentages (`[code XX%]`) plus extraction tips. Supports whole directories or single files, `--top`, `--min-tokens`, `--format terminal|json|markdown`, and `--output FILE`.
+
 ## [0.8.0] - 2026-12-06
 
 ### Added
