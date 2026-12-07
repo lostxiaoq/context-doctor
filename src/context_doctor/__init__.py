@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 from context_doctor.analyzer import analyze_report
 from context_doctor.badge import render_badge_json, render_badge_svg
 from context_doctor.config import ProjectConfig, load_project_config
 from context_doctor.diff import ReportDiff, diff_report_dicts, diff_report_files
-from context_doctor.fix_plan import SymlinkAction, build_fix_plan, render_fix_plan
+from context_doctor.fix_plan import (
+    ApplyOutcome,
+    SymlinkAction,
+    apply_fix_plan,
+    build_fix_plan,
+    render_apply_outcomes,
+    render_fix_plan,
+)
 from context_doctor.html_report import render_html
 from context_doctor.mcp_probe import (
     McpProbeResult,
@@ -39,6 +46,7 @@ from context_doctor.workspace import (
 )
 
 __all__ = [
+    "ApplyOutcome",
     "ContextItem",
     "ContextReport",
     "Diagnostic",
@@ -55,6 +63,7 @@ __all__ = [
     "WorkspaceReport",
     "__version__",
     "analyze_report",
+    "apply_fix_plan",
     "build_fix_plan",
     "count_tokens",
     "diff_report_dicts",
@@ -63,6 +72,7 @@ __all__ = [
     "measure_tools_payload",
     "probe_http_mcp",
     "probe_stdio_mcp",
+    "render_apply_outcomes",
     "render_badge_json",
     "render_badge_svg",
     "render_fix_plan",

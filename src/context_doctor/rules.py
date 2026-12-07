@@ -1,4 +1,4 @@
-"""Canonical metadata catalog for context-doctor diagnostic rules (CD001–CD010)."""
+"""Canonical metadata catalog for context-doctor diagnostic rules (CD001–CD011)."""
 
 from __future__ import annotations
 
@@ -162,6 +162,23 @@ RULE_CATALOG: tuple[RuleSpec, ...] = (
         remediation=(
             "Replace literal secrets with environment variable placeholders (e.g. `${API_KEY}`) "
             "or move personal credentials to user-global configs, and rotate any committed keys."
+        ),
+    ),
+    RuleSpec(
+        code="CD011",
+        default_severity="warning",
+        title="Broken @import or relative doc reference in instruction file",
+        summary=(
+            "An instruction or rule file contains a `@file` import or relative Markdown link "
+            "pointing to a missing path."
+        ),
+        why=(
+            "Harnesses like Claude Code and Gemini CLI silently skip missing `@file` imports, "
+            "and agents waste tool calls attempting to read moved or deleted doc paths."
+        ),
+        remediation=(
+            "Fix or remove stale `@file` imports and relative Markdown links inside CLAUDE.md, "
+            "AGENTS.md, GEMINI.md, or .cursor/rules/*.mdc."
         ),
     ),
 )

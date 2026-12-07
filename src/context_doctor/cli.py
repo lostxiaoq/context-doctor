@@ -12,7 +12,12 @@ from context_doctor import __version__
 from context_doctor.badge import render_badge_json, render_badge_svg
 from context_doctor.config import load_project_config
 from context_doctor.diff import diff_report_files, render_diff_markdown, render_diff_terminal
-from context_doctor.fix_plan import build_fix_plan, render_fix_plan
+from context_doctor.fix_plan import (
+    apply_fix_plan,
+    build_fix_plan,
+    render_apply_outcomes,
+    render_fix_plan,
+)
 from context_doctor.html_report import render_html
 from context_doctor.models import Severity
 from context_doctor.report import render_json, render_markdown, render_terminal
@@ -25,6 +30,15 @@ from context_doctor.workspace import (
     render_workspace_terminal,
     scan_workspace,
 )
+
+# Preset (context_window_tokens, input_price_usd_per_1m) for popular frontier coding models.
+MODEL_PRESETS: dict[str, tuple[int, float]] = {
+    "claude-sonnet": (200_000, 3.0),
+    "claude-opus": (200_000, 15.0),
+    "claude-haiku": (200_000, 0.8),
+    "gpt-5": (400_000, 1.25),
+    "gemini-pro": (1_000_000, 1.25),
+}
 
 _CI_WORKFLOW_SNIPPET = f"""name: Context Budget Check
 
@@ -77,10 +91,20 @@ def _build_parser() -> argparse.ArgumentParser:
             help="Also include user-global configs (~/.claude, ~/.codex, ~/.cursor, ~/.gemini).",
         )
         p.add_argument(
+            "--model",
+            choices=tuple(MODEL_PRESETS.keys()),
+            default=None,
+            help=(
+                "Preset model window & pricing (sets --window and --price-per-m defaults: "
+                + ", ".join(MODEL_PRESETS.keys())
+                + ")."
+            ),
+        )
+        p.add_argument(
             "--window",
             type=int,
             default=None,
-            help="Model context window size in tokens (default: config or 200000).",
+            help="Model context window size in tokens (default: --model, config, or 200000).",
         )
         p.add_argument(
             "--format",
@@ -180,7 +204,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     fix_p = sub.add_parser(
         "fix-plan",
-        help="Print read-only symlink commands to deduplicate identical instructions and skills.",
+        help="Print (or safely --apply) symlink deduplication for identical instructions/skills.",
     )
     fix_p.add_argument("path", nargs="?", default=".", help="Project directory to inspect.")
     fix_p.add_argument(
@@ -188,6 +212,14 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="include_global",
         action="store_true",
         help="Also inspect user-global configs (~/.claude, ~/.codex, ~/.cursor, ~/.gemini).",
+    )
+    fix_p.add_argument(
+        "--apply",
+        action="store_true",
+        help=(
+            "Opt-in: atomically replace verified-identical duplicate instruction files with "
+            "relative symlinks (never deletes skill directories)."
+        ),
     )
 
     badge_p = sub.add_parser(
@@ -227,7 +259,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     explain_p = sub.add_parser(
         "explain",
-        help="List all diagnostic rules (CD001–CD010) or explain a specific rule code.",
+        help="List all diagnostic rules (CD001–CD011) or explain a specific rule code.",
     )
     explain_p.add_argument(
         "code",
@@ -389,7 +421,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "fix-plan":
         report = scan_project(args.path, include_global=args.include_global)
         actions = build_fix_plan(report)
-        sys.stdout.write(render_fix_plan(actions) + "\n")
+        if args.apply:
+            outcomes = apply_fix_plan(actions, root=args.path)
+            sys.stdout.write(render_apply_outcomes(outcomes) + "\n")
+        else:
+            sys.stdout.write(render_fix_plan(actions) + "\n")
         return 0
 
     cfg = load_project_config(args.path)
@@ -400,12 +436,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         srv_name, schema_path = entry.split("=", 1)
         schema_map[srv_name.strip()] = schema_path.strip()
 
-    price = args.price_per_m if args.price_per_m is not None else (cfg.price_per_m or 3.0)
+    preset_window, preset_price = (
+        MODEL_PRESETS[args.model] if args.model else (None, None)
+    )
+    effective_window = args.window if args.window is not None else preset_window
+    price = (
+        args.price_per_m
+        if args.price_per_m is not None
+        else (preset_price if preset_price is not None else (cfg.price_per_m or 3.0))
+    )
 
     report = scan_project(
         args.path,
         include_global=args.include_global,
-        window_tokens=args.window,
+        window_tokens=effective_window,
         probe_mcp=args.probe_mcp,
         probe_timeout=args.probe_timeout,
         mcp_schema_files=schema_map or None,

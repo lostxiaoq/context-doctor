@@ -761,6 +761,78 @@ def test_html_dashboard_renders_offline_and_escapes_script_and_secrets(tmp_path:
     assert doc.count("</script>") == 1
 
 
+def test_cd011_catches_broken_at_imports_and_links_ignoring_fences_and_emails(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "AGENTS.md").write_text("# Valid shared rules\n", encoding="utf-8")
+    (tmp_path / "CLAUDE.md").write_text(
+        "# Instructions\n"
+        "@AGENTS.md\n"
+        "@docs/missing-arch.md\n"
+        "See [broken guide](docs/gone.md) and [live](https://example.com/a.md).\n"
+        "Contact dev@example.com for help.\n"
+        "```md\n@ignored-in-fence.md\n[ignored](nope.md)\n```\n",
+        encoding="utf-8",
+    )
+
+    report = scan_project(tmp_path)
+    cd011 = [d for d in report.diagnostics if d.code == "CD011"]
+    assert len(cd011) == 1
+    assert "@docs/missing-arch.md" in cd011[0].message
+    assert "docs/gone.md" in cd011[0].message
+    assert "AGENTS.md" not in cd011[0].message
+    assert "ignored-in-fence.md" not in cd011[0].message
+    assert "nope.md" not in cd011[0].message
+
+
+def test_fix_plan_apply_creates_relative_symlink_and_refuses_diverged_files(
+    tmp_path: Path, capsys
+) -> None:
+    from context_doctor import apply_fix_plan, build_fix_plan
+
+    body = "# Shared engineering standards\n" + ("Always write deterministic tests.\n" * 40)
+    (tmp_path / "AGENTS.md").write_text(body, encoding="utf-8")
+    (tmp_path / "CLAUDE.md").write_text(body, encoding="utf-8")
+    (tmp_path / "GEMINI.md").write_text(body, encoding="utf-8")
+
+    # Apply via CLI replaces CLAUDE.md and GEMINI.md with relative symlinks to AGENTS.md
+    rc = main(["fix-plan", str(tmp_path), "--apply"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "APPLIED" in out
+    assert (tmp_path / "CLAUDE.md").is_symlink()
+    assert (tmp_path / "GEMINI.md").is_symlink()
+    assert (tmp_path / "AGENTS.md").is_file() and not (tmp_path / "AGENTS.md").is_symlink()
+    assert (tmp_path / "CLAUDE.md").read_text(encoding="utf-8") == body
+
+    # Diverged file between scan and apply must be refused safely
+    d2 = tmp_path / "diverged"
+    d2.mkdir()
+    (d2 / "AGENTS.md").write_text(body, encoding="utf-8")
+    (d2 / "CLAUDE.md").write_text(body, encoding="utf-8")
+    actions = build_fix_plan(scan_project(d2))
+    assert len(actions) == 1
+    (d2 / "CLAUDE.md").write_text(body + "\nEdited locally!\n", encoding="utf-8")
+    outcomes = apply_fix_plan(actions, root=d2)
+    assert outcomes[0].applied is False
+    assert "diverged" in outcomes[0].note
+    assert not (d2 / "CLAUDE.md").is_symlink()
+
+
+def test_model_preset_sets_window_and_pricing(tmp_path: Path, capsys) -> None:
+    (tmp_path / "CLAUDE.md").write_text("Follow coding guidelines.\n" * 20, encoding="utf-8")
+    rc = main(["scan", str(tmp_path), "--model", "gemini-pro", "--format", "json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["window_tokens"] == 1_000_000
+
+    rc2 = main(["scan", str(tmp_path), "--model", "claude-opus"])
+    assert rc2 == 0
+    term = capsys.readouterr().out
+    assert "$15.00/1M" in term
+
+
+
 
 
 

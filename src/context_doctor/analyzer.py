@@ -95,6 +95,66 @@ def _scan_mcp_config_for_secrets(real_path: Path) -> list[str]:
     return findings
 
 
+_MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_AT_IMPORT_RE = re.compile(
+    r"(?:^|(?<=\s))@((?:\.\.?/|~/)?[A-Za-z0-9_./-]+\.(?:md|mdx|mdc|txt|json|toml|ya?ml))\b"
+)
+
+
+def _strip_fenced_code(text: str) -> str:
+    """Mask fenced code block lines so inline examples do not trigger link checks."""
+    out: list[str] = []
+    in_fence = False
+    for line in text.splitlines():
+        s = line.lstrip()
+        if s.startswith("```") or s.startswith("~~~"):
+            in_fence = not in_fence
+            out.append("")
+            continue
+        out.append("" if in_fence else line)
+    return "\n".join(out)
+
+
+def _find_broken_instruction_refs(real_path: Path, home_path: Path) -> list[str]:
+    """Return missing `@file` imports and relative Markdown links in an instruction file."""
+    try:
+        raw = real_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    cleaned = _strip_fenced_code(raw)
+    base_dir = real_path.parent
+    broken: list[str] = []
+    seen: set[str] = set()
+
+    for match in _AT_IMPORT_RE.finditer(cleaned):
+        ref = match.group(1)
+        if ref in seen:
+            continue
+        seen.add(ref)
+        target = (home_path / ref[2:]) if ref.startswith("~/") else (base_dir / ref)
+        if not target.expanduser().exists():
+            broken.append(f"@{ref}")
+
+    for match in _MD_LINK_RE.finditer(cleaned):
+        raw_target = match.group(1).strip().strip("<>")
+        if not raw_target or raw_target.startswith("#") or raw_target.startswith("//"):
+            continue
+        parsed = urlparse(raw_target)
+        if parsed.scheme or not parsed.path:
+            continue
+        rel_target = parsed.path
+        if rel_target in seen:
+            continue
+        seen.add(rel_target)
+        target = (home_path / rel_target[2:]) if rel_target.startswith("~/") else (
+            base_dir / rel_target
+        )
+        if not target.expanduser().exists():
+            broken.append(rel_target)
+
+    return broken
+
+
 def _resolve_item_path(display_path: str, root_path: Path, home_path: Path) -> Path:
     if display_path.startswith("~/"):
         return home_path / display_path[2:]
@@ -434,6 +494,31 @@ def analyze_report(
                         "to user-global configs, and rotate any committed keys."
                     ),
                     path=srv.source_path,
+                )
+            )
+
+    # CD011: Broken @import or relative file link inside instruction/rule files
+    for item in report.items:
+        if item.category not in ("instructions", "rules", "nested-instructions"):
+            continue
+        real_path = _resolve_item_path(item.path, root, home)
+        broken_refs = _find_broken_instruction_refs(real_path, home)
+        if broken_refs:
+            preview = ", ".join(f"`{r}`" for r in broken_refs[:4])
+            more = f" (+{len(broken_refs) - 4} more)" if len(broken_refs) > 4 else ""
+            diagnostics.append(
+                Diagnostic(
+                    code="CD011",
+                    severity=Severity.WARNING,
+                    title="Broken @import or relative doc reference in instruction file",
+                    message=(
+                        f"{item.path} references missing file(s): {preview}{more}."
+                    ),
+                    suggestion=(
+                        "Update stale `@file` imports or relative links so agents do not silently "
+                        "drop context or waste turns reading nonexistent files."
+                    ),
+                    path=item.path,
                 )
             )
 

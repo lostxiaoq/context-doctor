@@ -2,6 +2,13 @@
 
 All notable changes to `context-doctor` are documented in this file.
 
+## [0.8.0] - 2026-12-06
+
+### Added
+- **Broken `@import` & Relative Link Audit (`CD011`)**: Detects stale `@file` imports (such as `@AGENTS.md` or `@docs/arch.md`) and broken relative Markdown links inside `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, Cursor rules, and nested instructions (ignoring fenced code blocks and URLs).
+- **Safe Opt-in Symlink Deduplication (`context-doctor fix-plan --apply`)**: Re-verifies content hashes before atomically replacing duplicate instruction files with portable relative symlinks (never deletes skill directories).
+- **Built-in Model Presets (`--model`)**: Presets for `claude-sonnet`, `claude-opus`, `claude-haiku`, `gpt-5`, and `gemini-pro` setting context window and per-1M input token pricing automatically.
+
 ## [0.7.0] - 2026-12-06
 
 ### Added
