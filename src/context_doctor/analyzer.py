@@ -99,6 +99,43 @@ _MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 _AT_IMPORT_RE = re.compile(
     r"(?:^|(?<=\s))@((?:\.\.?/|~/)?[A-Za-z0-9_./-]+\.(?:md|mdx|mdc|txt|json|toml|ya?ml))\b"
 )
+_BIDI_CODEPOINTS: frozenset[int] = frozenset(
+    {0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069}
+)
+_ZERO_WIDTH_CODEPOINTS: frozenset[int] = frozenset({0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF})
+_WORD_RE = re.compile(r"[a-z0-9_]{3,}")
+
+
+def _find_hidden_unicode_hits(text: str) -> list[str]:
+    """Return human-readable labels for invisible Unicode/BiDi/Tag characters."""
+    hits: list[str] = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        for idx, ch in enumerate(line):
+            cp = ord(ch)
+            if lineno == 1 and idx == 0 and cp == 0xFEFF:
+                continue
+            if cp in _BIDI_CODEPOINTS:
+                hits.append(f"BiDi U+{cp:04X} (line {lineno})")
+                break
+            if 0xE0000 <= cp <= 0xE007F:
+                hits.append(f"Unicode Tag U+{cp:04X} (line {lineno})")
+                break
+            if cp in _ZERO_WIDTH_CODEPOINTS:
+                hits.append(f"Zero-width U+{cp:04X} (line {lineno})")
+                break
+    return hits
+
+
+def _word_bag(text: str) -> set[str]:
+    return set(_WORD_RE.findall(text.lower()))
+
+
+def _jaccard_words(a: set[str], b: set[str]) -> float:
+    if not a or not b:
+        return 0.0
+    inter = len(a & b)
+    union = len(a | b)
+    return inter / union if union else 0.0
 
 
 def _strip_fenced_code(text: str) -> str:
@@ -521,6 +558,84 @@ def analyze_report(
                     path=item.path,
                 )
             )
+
+    # CD012: Hidden zero-width, BiDi Trojan Source, or Unicode Tag characters in instructions
+    for item in report.items:
+        if item.category not in ("instructions", "rules", "nested-instructions"):
+            continue
+        real_path = _resolve_item_path(item.path, root, home)
+        try:
+            text = real_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        uni_hits = _find_hidden_unicode_hits(text)
+        if uni_hits:
+            preview = ", ".join(uni_hits[:3])
+            more = f" (+{len(uni_hits) - 3} more)" if len(uni_hits) > 3 else ""
+            diagnostics.append(
+                Diagnostic(
+                    code="CD012",
+                    severity=Severity.ERROR,
+                    title="Hidden Unicode or BiDi Trojan Source in instruction file",
+                    message=(
+                        f"{item.path} contains invisible Unicode control character(s): "
+                        f"{preview}{more}."
+                    ),
+                    suggestion=(
+                        "Inspect and strip hidden zero-width, BiDi override, or Unicode Tag "
+                        "characters immediately to prevent invisible prompt injection."
+                    ),
+                    path=item.path,
+                )
+            )
+
+    # CD013: Drifted cross-harness instruction mirrors (near-duplicate, not identical)
+    mirror_candidates: list[tuple[str, str, int, Path, set[str]]] = []
+    for item in report.items:
+        if not item.always_loaded or item.category != "instructions" or item.tokens < 80:
+            continue
+        real_path = _resolve_item_path(item.path, root, home)
+        try:
+            resolved = real_path.resolve()
+            words = _word_bag(real_path.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        if len(words) >= 12:
+            mirror_candidates.append(
+                (item.path, item.content_hash, item.tokens, resolved, words)
+            )
+
+    seen_drift_pairs: set[tuple[str, str]] = set()
+    for i in range(len(mirror_candidates)):
+        path_a, hash_a, tok_a, res_a, words_a = mirror_candidates[i]
+        for j in range(i + 1, len(mirror_candidates)):
+            path_b, hash_b, tok_b, res_b, words_b = mirror_candidates[j]
+            if hash_a == hash_b or res_a == res_b:
+                continue
+            pair_key = (min(path_a, path_b), max(path_a, path_b))
+            if pair_key in seen_drift_pairs:
+                continue
+            sim = _jaccard_words(words_a, words_b)
+            if sim >= 0.60:
+                seen_drift_pairs.add(pair_key)
+                delta = abs(tok_a - tok_b)
+                diagnostics.append(
+                    Diagnostic(
+                        code="CD013",
+                        severity=Severity.WARNING,
+                        title="Drifted cross-harness instruction mirrors",
+                        message=(
+                            f"{path_a} (~{tok_a:,} tok) and {path_b} (~{tok_b:,} tok) are "
+                            f"{round(sim * 100)}% similar but have diverged ({delta:,} tok diff)."
+                        ),
+                        suggestion=(
+                            "Consolidate into one canonical file (e.g. AGENTS.md) and symlink or "
+                            "`@import` it from the sibling harness file so agents stay in sync."
+                        ),
+                        path=path_a,
+                        estimated_savings=min(tok_a, tok_b),
+                    )
+                )
 
     ignored = frozenset(r.upper() for r in (ignore_rules or ()))
     if ignored:

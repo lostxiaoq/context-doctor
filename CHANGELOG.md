@@ -2,6 +2,16 @@
 
 All notable changes to `context-doctor` are documented in this file.
 
+## [1.0.0] - 2026-12-07
+
+### Added
+- **Hidden Unicode & BiDi Trojan Source Audit (`CD012`, ERROR)**: Scans always-loaded and nested instruction/rule files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, Cursor `.mdc`, etc.) for invisible zero-width characters, BiDi override controls (`U+202E` etc.), and Unicode Tag codepoints (`U+E0000–U+E007F`) used in invisible prompt injection, while tolerating a legitimate leading UTF-8 BOM.
+- **Drifted Cross-Harness Mirror Audit (`CD013`, WARNING)**: Detects near-duplicate instruction files (60%+ vocabulary overlap) that have diverged over time (e.g., `CLAUDE.md` vs. `AGENTS.md`), complementing exact-duplicate rule `CD004` and respecting relative symlinks.
+- **Calibrated Config Generator (`context-doctor init`)**: Measures the repository's current startup context tax and writes a ready-to-commit `.context-doctor.toml` with calibrated `max_tokens` (`--headroom`, rounded up to nearest 500 with a 2,000-token floor) and optional `--model` preset (`--force` required to overwrite).
+
+### Changed
+- Graduated package metadata to `1.0.0` (`Development Status :: 5 - Production/Stable`) with full `CD001`–`CD013` rule catalog coverage in `context-doctor explain`.
+
 ## [0.9.0] - 2026-12-07
 
 ### Added

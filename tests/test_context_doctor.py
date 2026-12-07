@@ -925,6 +925,104 @@ def test_profile_cli_supports_project_single_file_min_tokens_and_formats(
     assert "# Core Rules" not in md
 
 
+def test_cd012_catches_hidden_unicode_and_tolerates_leading_bom(tmp_path: Path) -> None:
+    # Leading UTF-8 BOM alone must NOT trigger CD012
+    (tmp_path / "AGENTS.md").write_text(
+        "\ufeff# Clean BOM Instructions\nAlways run unit tests.\n",
+        encoding="utf-8",
+    )
+    clean = scan_project(tmp_path)
+    assert all(d.code != "CD012" for d in clean.diagnostics)
+
+    # Zero-width, BiDi Trojan Source (U+202E), and Unicode Tag (U+E0041) must trigger ERROR CD012
+    (tmp_path / "CLAUDE.md").write_text(
+        "# Instructions\n"
+        "Normal line with zero-width\u200bspace.\n"
+        "BiDi override \u202e hidden.\n"
+        "Tag smuggling \U000e0041 end.\n",
+        encoding="utf-8",
+    )
+    bad = scan_project(tmp_path)
+    cd012 = [d for d in bad.diagnostics if d.code == "CD012"]
+    assert len(cd012) == 1
+    assert cd012[0].severity.value == "error"
+    assert "U+200B" in cd012[0].message
+    assert "U+202E" in cd012[0].message
+    assert "U+E0041" in cd012[0].message
+
+
+def test_cd013_detects_drifted_mirrors_but_skips_identical_and_symlinks(tmp_path: Path) -> None:
+    shared_lines = [
+        "Always validate incoming JSON payloads against strict schemas before persistence.",
+        "Prefer deterministic unit tests without flaky network dependencies in CI.",
+        "Document breaking API changes clearly inside CHANGELOG before cutting releases.",
+        "Keep modules cohesive and avoid introducing unnecessary third-party packages.",
+        "Never log raw bearer tokens or environment credentials into stderr output.",
+        "Run formatting and linting checks automatically on every pull request commit.",
+    ] * 4
+    base_text = "# Engineering Standards\n\n" + "\n".join(shared_lines) + "\n"
+
+    # Case 1: Drifted copies (high similarity, different content) -> CD013, not CD004
+    (tmp_path / "AGENTS.md").write_text(base_text, encoding="utf-8")
+    (tmp_path / "CLAUDE.md").write_text(
+        base_text + "\n## Extra Rule\nUse uv run pytest for verification.\n",
+        encoding="utf-8",
+    )
+    drifted = scan_project(tmp_path)
+    cd013 = [d for d in drifted.diagnostics if d.code == "CD013"]
+    assert len(cd013) == 1
+    assert cd013[0].severity.value == "warning"
+    assert "diverged" in cd013[0].message
+    assert all(d.code != "CD004" for d in drifted.diagnostics)
+
+    # Case 2: Identical copies -> CD004 only, NOT CD013
+    (tmp_path / "CLAUDE.md").write_text(base_text, encoding="utf-8")
+    identical = scan_project(tmp_path)
+    assert any(d.code == "CD004" for d in identical.diagnostics)
+    assert all(d.code != "CD013" for d in identical.diagnostics)
+
+    # Case 3: Relative symlink -> neither CD004 nor CD013
+    (tmp_path / "CLAUDE.md").unlink()
+    (tmp_path / "CLAUDE.md").symlink_to("AGENTS.md")
+    linked = scan_project(tmp_path)
+    assert all(d.code not in ("CD004", "CD013") for d in linked.diagnostics)
+
+
+def test_init_generates_calibrated_toml_and_respects_force(tmp_path: Path, capsys) -> None:
+    (tmp_path / "CLAUDE.md").write_text(
+        "# Guidelines\n" + ("Write clean deterministic code with thorough coverage.\n" * 180),
+        encoding="utf-8",
+    )
+
+    rc = main(["init", str(tmp_path), "--headroom", "20", "--model", "gemini-pro"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert ".context-doctor.toml" in out
+
+    cfg_path = tmp_path / ".context-doctor.toml"
+    assert cfg_path.is_file()
+    cfg_text = cfg_path.read_text(encoding="utf-8")
+    assert "window_tokens = 1000000" in cfg_text
+    assert "max_tokens = " in cfg_text
+    assert "scan_nested = true" in cfg_text
+
+    # Running again without --force refuses overwrite
+    assert main(["init", str(tmp_path)]) == 1
+    assert "Refusing to overwrite" in capsys.readouterr().err
+
+    # Running with --force overwrites cleanly
+    assert main(["init", str(tmp_path), "--model", "claude-opus", "--force"]) == 0
+    _ = capsys.readouterr()
+    assert "price_per_m = 15.0" in cfg_path.read_text(encoding="utf-8")
+
+    # Verify explain knows CD012 and CD013
+    assert main(["explain", "CD012"]) == 0
+    assert "Trojan Source" in capsys.readouterr().out
+    assert main(["explain", "CD013"]) == 0
+    assert "Drifted cross-harness instruction mirrors" in capsys.readouterr().out
+
+
+
 
 
 

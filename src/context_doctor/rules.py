@@ -1,4 +1,4 @@
-"""Canonical metadata catalog for context-doctor diagnostic rules (CD001–CD011)."""
+"""Canonical metadata catalog for context-doctor diagnostic rules (CD001–CD013)."""
 
 from __future__ import annotations
 
@@ -179,6 +179,40 @@ RULE_CATALOG: tuple[RuleSpec, ...] = (
         remediation=(
             "Fix or remove stale `@file` imports and relative Markdown links inside CLAUDE.md, "
             "AGENTS.md, GEMINI.md, or .cursor/rules/*.mdc."
+        ),
+    ),
+    RuleSpec(
+        code="CD012",
+        default_severity="error",
+        title="Hidden Unicode or BiDi Trojan Source in instruction file",
+        summary=(
+            "An instruction or rule file contains invisible zero-width, BiDi override (`U+202E`), "
+            "or Unicode Tag (`U+E0000–U+E007F`) characters."
+        ),
+        why=(
+            "Invisible Unicode characters inside CLAUDE.md/AGENTS.md can smuggle hidden prompt "
+            "instructions into every session without appearing in standard code review diffs."
+        ),
+        remediation=(
+            "Audit surrounding lines and strip all invisible Unicode, BiDi, and Tag codepoints "
+            "immediately."
+        ),
+    ),
+    RuleSpec(
+        code="CD013",
+        default_severity="warning",
+        title="Drifted cross-harness instruction mirrors",
+        summary=(
+            "Two always-loaded instruction files (e.g. CLAUDE.md and AGENTS.md) share 60–99% "
+            "vocabulary overlap but have diverged in content."
+        ),
+        why=(
+            "Copied instruction files inevitably drift over time, causing Claude Code, Codex, and "
+            "Gemini CLI to follow contradictory rules while duplicating startup token overhead."
+        ),
+        remediation=(
+            "Merge updates into one canonical source (e.g. AGENTS.md) and link the other harness "
+            "via relative symlink (`context-doctor fix-plan --apply`) or `@AGENTS.md` import."
         ),
     ),
 )
