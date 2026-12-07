@@ -148,9 +148,10 @@ for d in report.diagnostics:
     print(d.code, d.severity.value, d.title)
 ```
 
-## Companion Tool
+## Companion Tools
 
-- **[`mcp-vet`](https://github.com/lostxiaoq/mcp-vet)** — Zero-dependency TypeScript linter (`go vet` for MCP servers) that validates MCP tool schemas (`MV001`–`MV014`) across Claude, OpenAI, and Gemini, probes stdio & Streamable HTTP/SSE endpoints, and diffs breaking schema changes in CI.
+- **[`mcp-vet`](https://github.com/lostxiaoq/mcp-vet)** — Zero-dependency TypeScript linter & auto-fixer (`go vet` for MCP servers) that validates MCP tool schemas (`MV001`–`MV014`) across Claude, OpenAI, and Gemini, probes stdio & Streamable HTTP/SSE endpoints, and diffs breaking schema changes in CI.
+- **[`skill-vet`](https://github.com/lostxiaoq/skill-vet)** — Zero-dependency Python security scanner & quality linter for Agent Skills (`SKILL.md` & bundled scripts), catching hidden Unicode/BiDi Trojan Source, supply-chain shell risks, plaintext secrets, broken links, and trigger overlap (`SV001`–`SV010`).
 
 ## License
 
