@@ -36,13 +36,27 @@ class ReportDiff:
     file_deltas: tuple[FileDelta, ...]
     added_diagnostics: tuple[str, ...]
     resolved_diagnostics: tuple[str, ...]
+    added_errors: tuple[str, ...] = ()
+    added_warnings: tuple[str, ...] = ()
+    max_token_delta: int | None = None
 
     @property
     def total_delta(self) -> int:
         return self.after_total - self.before_total
 
+    @property
+    def token_delta_exceeded(self) -> bool:
+        return self.max_token_delta is not None and self.total_delta > self.max_token_delta
+
+    @property
+    def has_regressions(self) -> bool:
+        return bool(self.added_errors or self.added_warnings or self.token_delta_exceeded)
+
     def to_dict(self) -> dict[str, Any]:
         return {
+            "has_regressions": self.has_regressions,
+            "token_delta_exceeded": self.token_delta_exceeded,
+            "max_token_delta": self.max_token_delta,
             "total_startup_tokens": {
                 "before": self.before_total,
                 "after": self.after_total,
@@ -80,6 +94,8 @@ class ReportDiff:
             ],
             "added_diagnostics": list(self.added_diagnostics),
             "resolved_diagnostics": list(self.resolved_diagnostics),
+            "added_errors": list(self.added_errors),
+            "added_warnings": list(self.added_warnings),
         }
 
 
@@ -87,7 +103,12 @@ def _signed(n: int) -> str:
     return f"+{n:,}" if n > 0 else f"{n:,}"
 
 
-def diff_report_dicts(before: dict[str, Any], after: dict[str, Any]) -> ReportDiff:
+def diff_report_dicts(
+    before: dict[str, Any],
+    after: dict[str, Any],
+    *,
+    max_token_delta: int | None = None,
+) -> ReportDiff:
     bs = before.get("summary", {})
     as_ = after.get("summary", {})
 
@@ -113,9 +134,20 @@ def diff_report_dicts(before: dict[str, Any], after: dict[str, Any]) -> ReportDi
     b_diags = {
         f"{d.get('code')}: {d.get('title')}" for d in before.get("diagnostics", [])
     }
-    a_diags = {
-        f"{d.get('code')}: {d.get('title')}" for d in after.get("diagnostics", [])
-    }
+    a_diag_map: dict[str, str] = {}
+    for d in after.get("diagnostics", []):
+        label = f"{d.get('code')}: {d.get('title')}"
+        sev = str(d.get("severity", "info")).lower()
+        # Keep the highest severity if multiple diagnostics share a code/title
+        prev = a_diag_map.get(label)
+        if prev is None or (prev != "error" and sev == "error") or (
+            prev == "info" and sev == "warning"
+        ):
+            a_diag_map[label] = sev
+
+    added_labels = sorted(set(a_diag_map) - b_diags)
+    added_errors = tuple(label for label in added_labels if a_diag_map[label] == "error")
+    added_warnings = tuple(label for label in added_labels if a_diag_map[label] == "warning")
 
     return ReportDiff(
         before_total=int(bs.get("total_startup_tokens", 0)),
@@ -131,25 +163,36 @@ def diff_report_dicts(before: dict[str, Any], after: dict[str, Any]) -> ReportDi
         before_score=int(bs.get("health_score", 0)),
         after_score=int(as_.get("health_score", 0)),
         file_deltas=tuple(deltas),
-        added_diagnostics=tuple(sorted(a_diags - b_diags)),
-        resolved_diagnostics=tuple(sorted(b_diags - a_diags)),
+        added_diagnostics=tuple(added_labels),
+        resolved_diagnostics=tuple(sorted(b_diags - set(a_diag_map))),
+        added_errors=added_errors,
+        added_warnings=added_warnings,
+        max_token_delta=max_token_delta,
     )
 
 
-def diff_report_files(before_path: str | Path, after_path: str | Path) -> ReportDiff:
+def diff_report_files(
+    before_path: str | Path,
+    after_path: str | Path,
+    *,
+    max_token_delta: int | None = None,
+) -> ReportDiff:
     before = json.loads(Path(before_path).read_text(encoding="utf-8"))
     after = json.loads(Path(after_path).read_text(encoding="utf-8"))
-    return diff_report_dicts(before, after)
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        raise ValueError("Both snapshot files must contain JSON objects.")
+    return diff_report_dicts(before, after, max_token_delta=max_token_delta)
 
 
 def render_diff_terminal(diff: ReportDiff) -> str:
     inst_delta = _signed(diff.after_instructions - diff.before_instructions)
     skill_delta = _signed(diff.after_skills - diff.before_skills)
     mcp_delta = _signed(diff.after_mcp - diff.before_mcp)
+    status = "REGRESSION" if diff.has_regressions else "CLEAN"
     lines = [
         (
-            f"context-doctor diff  |  Grade {diff.before_grade} ({diff.before_score}) -> "
-            f"{diff.after_grade} ({diff.after_score})"
+            f"context-doctor diff [{status}]  |  Grade {diff.before_grade} "
+            f"({diff.before_score}) -> {diff.after_grade} ({diff.after_score})"
         ),
         (
             f"Total startup tokens: {diff.before_total:,} -> {diff.after_total:,} "
@@ -170,6 +213,12 @@ def render_diff_terminal(diff: ReportDiff) -> str:
             f"{diff.after_mcp:>8,} ({mcp_delta})"
         ),
     ]
+    if diff.token_delta_exceeded and diff.max_token_delta is not None:
+        lines.append("")
+        lines.append(
+            f"Token growth gate exceeded: {_signed(diff.total_delta)} tok > "
+            f"+{diff.max_token_delta:,} allowed."
+        )
     if diff.file_deltas:
         lines.append("")
         lines.append("Changed Always-Loaded Files:")
@@ -192,9 +241,10 @@ def render_diff_terminal(diff: ReportDiff) -> str:
 
 
 def render_diff_markdown(diff: ReportDiff) -> str:
+    badge = "❌ REGRESSION" if diff.has_regressions else "✅ CLEAN"
     lines = [
         (
-            f"## context-doctor Diff — Grade **{diff.before_grade}** -> "
+            f"## context-doctor Diff ({badge}) — Grade **{diff.before_grade}** -> "
             f"**{diff.after_grade}** ({_signed(diff.total_delta)} tokens)"
         ),
         "",
@@ -219,6 +269,16 @@ def render_diff_markdown(diff: ReportDiff) -> str:
         ),
         "",
     ]
+    if diff.token_delta_exceeded and diff.max_token_delta is not None:
+        lines.extend(
+            [
+                (
+                    f"> **Token Growth Gate Failed**: Startup tokens grew by "
+                    f"{_signed(diff.total_delta)} (limit: +{diff.max_token_delta:,})."
+                ),
+                "",
+            ]
+        )
     if diff.file_deltas:
         lines.extend(
             [

@@ -1097,6 +1097,97 @@ def test_cd014_and_cd015_audit_project_agent_settings_hooks_and_permissions(
     assert "Overly permissive tool auto-approval" in capsys.readouterr().out
 
 
+def test_diff_regression_gate_max_token_delta_and_output_file(
+    tmp_path: Path, capsys
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "CLAUDE.md").write_text("# Rules\nKeep commits small.\n", encoding="utf-8")
+
+    before_json = tmp_path / "before.json"
+    after_json = tmp_path / "after.json"
+    assert main(["scan", str(repo), "--format", "json", "--output", str(before_json)]) == 0
+    capsys.readouterr()
+
+    # Grow CLAUDE.md significantly and introduce a CD015 warning in .claude/settings.json
+    (repo / "CLAUDE.md").write_text(
+        "# Rules\nKeep commits small.\n\n"
+        + ("Document every API boundary and verify regression tests before merging.\n" * 40),
+        encoding="utf-8",
+    )
+    (repo / ".claude").mkdir()
+    (repo / ".claude" / "settings.json").write_text(
+        json.dumps({"permissions": {"allow": ["Bash(*)"]}}),
+        encoding="utf-8",
+    )
+    assert main(["scan", str(repo), "--format", "json", "--output", str(after_json)]) == 0
+    capsys.readouterr()
+
+    # --fail-on-regression exits 1 and writes Markdown to --output
+    md_out = tmp_path / "out" / "diff.md"
+    rc = main(
+        [
+            "diff",
+            str(before_json),
+            str(after_json),
+            "--format",
+            "markdown",
+            "--max-token-delta",
+            "50",
+            "--fail-on-regression",
+            "--output",
+            str(md_out),
+        ]
+    )
+    assert rc == 1
+    md_text = md_out.read_text(encoding="utf-8")
+    assert "❌ REGRESSION" in md_text
+    assert "Token Growth Gate Failed" in md_text
+    assert "CD015" in md_text
+
+    # JSON output exposes structured regression fields
+    assert (
+        main(
+            [
+                "diff",
+                str(before_json),
+                str(after_json),
+                "--format",
+                "json",
+                "--max-token-delta",
+                "50",
+            ]
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["has_regressions"] is True
+    assert payload["token_delta_exceeded"] is True
+    assert any("CD015" in w for w in payload["added_warnings"])
+
+    # Reversing diff (after -> before) resolves regression and passes --fail-on-regression
+    assert (
+        main(
+            [
+                "diff",
+                str(after_json),
+                str(before_json),
+                "--max-token-delta",
+                "50",
+                "--fail-on-regression",
+            ]
+        )
+        == 0
+    )
+    term = capsys.readouterr().out
+    assert "[CLEAN]" in term and "Resolved Diagnostics:" in term
+
+    # Missing snapshot exits 2 cleanly
+    assert main(["diff", str(tmp_path / "missing.json"), str(after_json)]) == 2
+    assert "Error:" in capsys.readouterr().err
+
+
+
 
 
 

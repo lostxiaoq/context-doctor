@@ -207,6 +207,27 @@ def _build_parser() -> argparse.ArgumentParser:
         default="terminal",
         help="Output format (default: terminal).",
     )
+    diff_p.add_argument(
+        "--output",
+        default=None,
+        metavar="FILE",
+        help="Optional file path to write the rendered diff instead of stdout.",
+    )
+    diff_p.add_argument(
+        "--max-token-delta",
+        type=int,
+        default=None,
+        metavar="TOKENS",
+        help="Maximum allowed startup token increase (e.g. 500) before flagging a regression.",
+    )
+    diff_p.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help=(
+            "Exit 1 if new ERROR/WARNING diagnostics are introduced or --max-token-delta "
+            "is exceeded."
+        ),
+    )
 
     fix_p = sub.add_parser(
         "fix-plan",
@@ -540,13 +561,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "diff":
-        diff = diff_report_files(args.before, args.after)
+        try:
+            diff = diff_report_files(
+                args.before, args.after, max_token_delta=args.max_token_delta
+            )
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            sys.stderr.write(f"Error: failed to read diff snapshots: {exc}\n")
+            return 2
         if args.format == "json":
-            sys.stdout.write(json.dumps(diff.to_dict(), indent=2, ensure_ascii=False) + "\n")
+            rendered_diff = json.dumps(diff.to_dict(), indent=2, ensure_ascii=False)
         elif args.format == "markdown":
-            sys.stdout.write(render_diff_markdown(diff) + "\n")
+            rendered_diff = render_diff_markdown(diff)
         else:
-            sys.stdout.write(render_diff_terminal(diff) + "\n")
+            rendered_diff = render_diff_terminal(diff)
+        if args.output:
+            out_path = Path(args.output)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(rendered_diff + "\n", encoding="utf-8")
+        else:
+            sys.stdout.write(rendered_diff + "\n")
+        if args.fail_on_regression and diff.has_regressions:
+            return 1
         return 0
 
     if args.command == "fix-plan":

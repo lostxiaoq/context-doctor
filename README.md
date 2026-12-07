@@ -31,9 +31,9 @@ This silently shrinks your usable context window, degrades instruction-following
 - **Opt-in live MCP probing (`--probe-mcp`) & offline schema measurement (`--mcp-schema`)** — probe both local **stdio** and remote **Streamable HTTP / SSE** MCP servers via JSON-RPC `tools/list` (with `${ENV_VAR}` header expansion & URL redaction) to measure exact schema tokens and surface the heaviest tools per server
 - **Multi-repo workspace leaderboard (`context-doctor workspace`)** — scan all child repositories under a parent workspace directory and rank them by startup token tax, MCP count, and error count (terminal, JSON, or Markdown)
 - **Section-level Markdown token profiler (`context-doctor profile`)** — break down `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, and rule files heading-by-heading with token flame-bars, exact line ranges, and fenced code-block shares (works on an entire repo or a single file)
-- **Reusable GitHub Action (`uses: lostxiaoq/context-doctor@v1.1.0`) & native `pre-commit` hook** — drop-in PR budget gate with `$GITHUB_STEP_SUMMARY` reports, step outputs, and local pre-commit protection
+- **Reusable GitHub Action (`uses: lostxiaoq/context-doctor@v1.2.0`) & native `pre-commit` hook** — drop-in PR budget gate with `$GITHUB_STEP_SUMMARY` reports, step outputs, and local pre-commit protection
 - **Interactive offline HTML X-Ray dashboard (`--format html --output report.html`)**, **SARIF 2.1.0 (`--format sarif`)**, **README badges (`context-doctor badge`)**, & **built-in rule docs (`context-doctor explain`)** — explore startup tokens, filter diagnostics, and search MCP/skill inventory in any browser with zero external assets
-- **Before/after diff (`context-doctor diff`) & read-only dedup planner (`context-doctor fix-plan`)** — track token deltas across refactors and generate safe symlink commands to deduplicate instructions/skills
+- **PR regression diff gate (`context-doctor diff --fail-on-regression --max-token-delta 500`) & dedup planner (`context-doctor fix-plan`)** — block new diagnostics or context bloat across PRs, write Markdown/JSON diffs via `--output`, and generate safe symlink commands to deduplicate instructions/skills
 - **Repo config (`context-doctor init` → `.context-doctor.toml` / `[tool.context-doctor]`)** — auto-calibrate `max_tokens`, `window_tokens`, `price_per_m`, `scan_nested`, `ignore_rules`, and `ignore_paths` once for your team
 
 ## Quick Start
@@ -71,10 +71,10 @@ context-doctor badge . --format svg --output context-badge.svg
 # Enforce a startup token budget in CI (exits 1 if exceeded)
 context-doctor check . --max-tokens 8000 --fail-on-error
 
-# Compare two saved JSON snapshots (e.g. before & after trimming CLAUDE.md)
+# Compare two saved JSON snapshots and fail CI on new diagnostics or >500 token growth
 context-doctor scan . --format json > before.json
 context-doctor scan . --format json > after.json
-context-doctor diff before.json after.json --format markdown
+context-doctor diff before.json after.json --format markdown --max-token-delta 500 --fail-on-regression --output diff.md
 
 # Print read-only symlink commands to consolidate duplicate instructions/skills (or safely --apply)
 context-doctor fix-plan . --global
