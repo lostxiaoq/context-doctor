@@ -2,6 +2,13 @@
 
 All notable changes to `context-doctor` are documented in this file.
 
+## [1.4.0] - 2026-12-08
+
+### Added
+- **Harness Prompt-Boundary Tag Breakout Audit (`CD018`, ERROR)**: Detects unescaped runtime wrapper tags (`<system-reminder>`, `</system-reminder>`, `<system_instruction>`, `<system_prompt>`, `<user_rules>`, `<parent_context>`, `<anthropic_thinking_mode>`, `<antml:...>`) and chat-template control tokens (`<|im_start|>`, `<|im_end|>`, `<|system|>`, `<|endoftext|>`, `<|end_of_turn|>`, `[INST]`) in instruction/rule files outside inline backticks and fenced code blocks.
+- **Hidden HTML Comment Prompt-Injection Audit (`CD019`, ERROR)**: Detects `<!-- ... -->` blocks containing prompt-override, stealth concealment, credential exfiltration, guardrail bypass, or substantial hidden imperative directives while ignoring benign formatter/linter/marker comments (`prettier-ignore`, `markdownlint`, `BEGIN/END`, plain `TODO:`) and fenced code blocks, without echoing raw payload text.
+- Registered `CD018` and `CD019` in `context-doctor explain` and SARIF 2.1.0 output.
+
 ## [1.3.0] - 2026-12-07
 
 ### Added

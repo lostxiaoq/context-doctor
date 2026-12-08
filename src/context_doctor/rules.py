@@ -1,4 +1,4 @@
-"""Canonical metadata catalog for context-doctor diagnostic rules (CD001–CD017)."""
+"""Canonical metadata catalog for context-doctor diagnostic rules (CD001–CD019)."""
 
 from __future__ import annotations
 
@@ -284,6 +284,44 @@ RULE_CATALOG: tuple[RuleSpec, ...] = (
         remediation=(
             "Extract shared guidance into a standalone leaf file (e.g. `docs/shared-rules.md`) "
             "and import it downward without cycles."
+        ),
+    ),
+    RuleSpec(
+        code="CD018",
+        default_severity="error",
+        title="Harness prompt-boundary tag breakout in instruction file",
+        summary=(
+            "An instruction or rule file contains raw unescaped harness boundary tags "
+            "(`<system-reminder>`, `</system-reminder>`, `<user_rules>`, `<system_instruction>`) "
+            "or chat-template control tokens (`<|im_start|>`, `<|im_end|>`, `[INST]`) outside code."
+        ),
+        why=(
+            "AI coding harnesses interpolate CLAUDE.md/AGENTS.md inside XML wrapper blocks such "
+            "as `<system-reminder>`. Unescaped closing/opening tags can prematurely close the "
+            "wrapper and inject spoofed high-privilege system blocks."
+        ),
+        remediation=(
+            "Remove raw harness boundary tags and special control tokens from instruction files, "
+            "or wrap legitimate documentation references in inline backticks or fenced code blocks."
+        ),
+    ),
+    RuleSpec(
+        code="CD019",
+        default_severity="error",
+        title="Hidden prompt-injection directive inside HTML comment",
+        summary=(
+            "An instruction or rule file contains an HTML comment (`<!-- ... -->`) with "
+            "prompt-override, stealth concealment, credential exfiltration, or hidden imperative "
+            "agent directives."
+        ),
+        why=(
+            "HTML comments are invisible in rendered Markdown previews on GitHub and IDEs, yet "
+            "coding agents read raw file bytes and inject comment text straight into the LLM "
+            "prompt (the rules-file backdoor vector)."
+        ),
+        remediation=(
+            "Audit and remove hidden agent instructions from `<!-- ... -->` blocks; keep all "
+            "legitimate rules visible in plain Markdown."
         ),
     ),
 )

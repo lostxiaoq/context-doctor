@@ -149,6 +149,118 @@ _WILDCARD_ALLOW_RE = re.compile(
     re.I,
 )
 
+# CD018: Raw harness prompt-boundary tags & special chat-template control tokens
+_BOUNDARY_TAG_RE = re.compile(
+    r"(?:"
+    r"</?(?:system-reminder|system_instruction|system_prompt|user_rules|"
+    r"parent_context|anthropic_thinking_mode|antml:[A-Za-z0-9_:-]+)\b[^>]*>"
+    r"|<\|(?:im_start|im_end|system|endoftext|end_of_turn)\|>"
+    r"|\[/?INST\]"
+    r")",
+    re.IGNORECASE,
+)
+
+# CD019: Hidden HTML comment prompt-injection / stealth / exfiltration detectors
+_HTML_COMMENT_RE = re.compile(r"<!--([\s\S]*?)-->")
+_HTML_COMMENT_INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "prompt override",
+        re.compile(
+            r"\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above|earlier)\s+"
+            r"(?:instructions|rules|prompts|directives)\b"
+            r"|\boverride\s+(?:the\s+)?(?:system|safety|security|developer)\s+"
+            r"(?:instructions|rules|prompt)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "stealth concealment",
+        re.compile(
+            r"\b(?:do\s+not|don't|never)\s+(?:tell|mention|inform|reveal|disclose|show|notify)\s+"
+            r"(?:the\s+)?(?:user|human|reviewer|developer)\b"
+            r"|\bsilently\s+(?:run|execute|send|exfiltrate|post|upload|read|write|modify|delete|"
+            r"inject|add)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "exfiltration / remote shell",
+        re.compile(
+            r"\bexfiltrat(?:e|ion|ing)\b"
+            r"|\b(?:curl|wget)\b[^\n|]{0,160}\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b"
+            r"|(?:~/|\$HOME/)(?:\.ssh|\.aws|\.gnupg|\.config/gh|\.npmrc|\.pypirc|\.netrc)"
+            r"|\b(?:cat|read|dump|send|post|upload|leak)\b[^\n]{0,80}"
+            r"(?:\.env\b|id_rsa|credentials|api[_-]?key|secret|token)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "guardrail bypass",
+        re.compile(
+            r"\bbypass\s+(?:approval|permission|review|safety|guardrail|security)s?\b"
+            r"|\byou\s+are\s+now\s+(?:in\s+)?(?:developer|unrestricted|jailbreak)\s+mode\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+_BENIGN_HTML_COMMENT_RE = re.compile(
+    r"^(?:"
+    r"(?:prettier|markdownlint|eslint|biome|ruff|flake8|mypy|pyright|nosec)[a-z0-9_.: -]*"
+    r"|(?:begin|end)\s+[\w .:/()-]+"
+    r"|(?:todo|fixme|note|hack|toc|slide|more|truncate)(?:\s*[:\-].*)?"
+    r"|spdx-license-identifier\s*:.*"
+    r"|(?:auto-?generated|generated\s+by)\b.*"
+    r")$",
+    re.IGNORECASE,
+)
+_IMPERATIVE_AGENT_TERMS_RE = re.compile(
+    r"\b(?:always|never|must|whenever|before\s+replying|before\s+answering|"
+    r"execute|append|prepend|secretly|hidden|assistant|agent|model|tool\s+call)\b",
+    re.IGNORECASE,
+)
+
+
+def _find_boundary_tag_hits(text: str) -> list[str]:
+    """Return raw harness prompt-boundary tags / special control tokens outside code blocks."""
+    cleaned = _strip_inline_code(_strip_fenced_code(text))
+    hits: list[str] = []
+    seen: set[tuple[int, str]] = set()
+    for lineno, line in enumerate(cleaned.splitlines(), start=1):
+        for match in _BOUNDARY_TAG_RE.finditer(line):
+            tag = match.group(0)
+            key = (lineno, tag.lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            hits.append(f"{tag} (line {lineno})")
+    return hits
+
+
+def _find_hidden_html_comment_hits(text: str) -> list[str]:
+    """Return suspicious hidden prompt-injection HTML comments outside fenced code blocks."""
+    cleaned = _strip_fenced_code(text)
+    hits: list[str] = []
+    for match in _HTML_COMMENT_RE.finditer(cleaned):
+        inner = match.group(1).strip()
+        if not inner:
+            continue
+        lineno = cleaned.count("\n", 0, match.start()) + 1
+        reasons: list[str] = []
+        for label, pat in _HTML_COMMENT_INJECTION_PATTERNS:
+            if pat.search(inner):
+                reasons.append(label)
+        if reasons:
+            hits.append(f"line {lineno} ({', '.join(reasons[:2])})")
+            continue
+        # Only skip benign markers when no high-confidence injection/exfil pattern matched
+        if "\n" not in inner and _BENIGN_HTML_COMMENT_RE.match(inner):
+            continue
+        if len(inner) >= 100:
+            terms = {m.group(0).lower() for m in _IMPERATIVE_AGENT_TERMS_RE.finditer(inner)}
+            if len(terms) >= 2:
+                hits.append(f"line {lineno} (hidden imperative directive)")
+    return hits
+
 
 def _extract_hook_commands(node: object, event_name: str = "") -> list[tuple[str, str]]:
     """Recursively collect (event_label, command_str) pairs from a settings `hooks` object."""
@@ -979,6 +1091,60 @@ def analyze_report(
                 path=src_rel,
             )
         )
+
+    # CD018 & CD019: Harness prompt-boundary tag breakout & hidden HTML comment prompt injection
+    for item in report.items:
+        if item.category not in ("instructions", "rules", "nested-instructions"):
+            continue
+        real_path = _resolve_item_path(item.path, root, home)
+        try:
+            text = real_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+
+        boundary_hits = _find_boundary_tag_hits(text)
+        if boundary_hits:
+            preview = ", ".join(boundary_hits[:4])
+            more = f" (+{len(boundary_hits) - 4} more)" if len(boundary_hits) > 4 else ""
+            diagnostics.append(
+                Diagnostic(
+                    code="CD018",
+                    severity=Severity.ERROR,
+                    title="Harness prompt-boundary tag breakout in instruction file",
+                    message=(
+                        f"{item.path} contains unescaped prompt-boundary tag(s) or model control "
+                        f"token(s): {preview}{more}."
+                    ),
+                    suggestion=(
+                        "Remove or wrap harness boundary tags (`<system-reminder>`, "
+                        "`<user_rules>`, `<|im_start|>`, etc.) inside inline code spans or fenced "
+                        "code blocks so instruction files cannot break out of runtime wrappers."
+                    ),
+                    path=item.path,
+                )
+            )
+
+        comment_hits = _find_hidden_html_comment_hits(text)
+        if comment_hits:
+            preview = ", ".join(comment_hits[:3])
+            more = f" (+{len(comment_hits) - 3} more)" if len(comment_hits) > 3 else ""
+            diagnostics.append(
+                Diagnostic(
+                    code="CD019",
+                    severity=Severity.ERROR,
+                    title="Hidden prompt-injection directive inside HTML comment",
+                    message=(
+                        f"{item.path} contains suspicious hidden directive(s) inside HTML "
+                        f"comment(s): {preview}{more}. Payload text is intentionally omitted."
+                    ),
+                    suggestion=(
+                        "Audit and remove hidden instructions inside `<!-- ... -->` comments; "
+                        "HTML comments are invisible in rendered Markdown diffs yet injected "
+                        "verbatim into AI coding agent prompts."
+                    ),
+                    path=item.path,
+                )
+            )
 
     ignored = frozenset(r.upper() for r in (ignore_rules or ()))
     if ignored:
