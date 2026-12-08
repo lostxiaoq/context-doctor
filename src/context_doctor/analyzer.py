@@ -302,6 +302,143 @@ def _audit_mcp_config_supply_chain(real_path: Path) -> tuple[list[str], list[str
     return http_hits, runner_hits
 
 
+_DANGEROUS_RUNTIME_ENV_KEYS: frozenset[str] = frozenset(
+    {"LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PYTHONSTARTUP", "BASH_ENV"}
+)
+_NODE_OPTIONS_PRELOAD_RE = re.compile(
+    r"(?:^|\s)(?:--require|-r|--import|--loader|--experimental-loader|--eval|-e)(?:=|\s|$)"
+)
+_TLS_BYPASS_ENV_ZERO: frozenset[str] = frozenset(
+    {"NODE_TLS_REJECT_UNAUTHORIZED", "PYTHONHTTPSVERIFY"}
+)
+_TLS_BYPASS_ENV_TRUTHY: frozenset[str] = frozenset({"GIT_SSL_NO_VERIFY", "CURL_INSECURE"})
+
+
+def _audit_env_dict_runtime_risks(env_map: Any, prefix: str) -> list[str]:
+    """Return redacted key labels for runtime/linker injection or TLS bypass env vars."""
+    if not isinstance(env_map, dict):
+        return []
+    hits: list[str] = []
+    for raw_key, raw_val in env_map.items():
+        if not isinstance(raw_val, str):
+            continue
+        key = str(raw_key).strip()
+        upper_key = key.upper()
+        val = raw_val.strip()
+        if not val:
+            continue
+        if upper_key in _DANGEROUS_RUNTIME_ENV_KEYS:
+            hits.append(f"{prefix}{key} (runtime/linker hook)")
+        elif upper_key == "NODE_OPTIONS" and _NODE_OPTIONS_PRELOAD_RE.search(val):
+            hits.append(f"{prefix}{key} (code-loading/eval flag)")
+        elif upper_key in _TLS_BYPASS_ENV_ZERO and val == "0":
+            hits.append(f"{prefix}{key}=0 (TLS bypass)")
+        elif upper_key in _TLS_BYPASS_ENV_TRUTHY and val.lower() in ("1", "true", "yes"):
+            hits.append(f"{prefix}{key} (TLS bypass)")
+    return hits
+
+
+def _audit_mcp_config_runtime_env(real_path: Path) -> list[str]:
+    """Return redacted runtime/linker injection or TLS bypass hits from active MCP servers."""
+    try:
+        parsed = json.loads(real_path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(parsed, dict):
+        return []
+    hits: list[str] = []
+    for map_key in ("mcpServers", "servers"):
+        servers = parsed.get(map_key)
+        if not isinstance(servers, dict):
+            continue
+        for srv_name, cfg in servers.items():
+            if not isinstance(cfg, dict) or cfg.get("disabled") is True:
+                continue
+            hits.extend(_audit_env_dict_runtime_risks(cfg.get("env"), f"{srv_name}.env."))
+    return hits
+
+
+def _audit_agent_settings_runtime_env(real_path: Path) -> list[str]:
+    """Return redacted runtime/linker injection or TLS bypass hits from settings `env`."""
+    try:
+        parsed = json.loads(real_path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(parsed, dict):
+        return []
+    return _audit_env_dict_runtime_risks(parsed.get("env"), "env.")
+
+
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_HTML_IMG_SRC_RE = re.compile(r"<img\b[^>]*\bsrc\s*=\s*['\"]([^'\"]+)['\"]", re.IGNORECASE)
+_IMAGE_INTERPOLATION_RE = re.compile(
+    r"(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"
+    r"|\{\{[^}]{1,80}\}\}"
+    r"|\{[A-Za-z_][A-Za-z0-9_.-]{0,40}\}"
+    r"|<[A-Za-z_][A-Za-z0-9_.-]{0,40}>"
+    r"|%s)"
+)
+_IMAGE_EXFIL_QUERY_RE = re.compile(
+    r"(?:^|&)(?:secret|token|api[_-]?key|password|passwd|auth|cookie|session|"
+    r"env|prompt|context|exfil|credential|private[_-]?key|bearer|jwt)\s*=",
+    re.IGNORECASE,
+)
+_UNSAFE_LINK_SCHEMES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("javascript", re.compile(r"^javascript:", re.IGNORECASE)),
+    ("vbscript", re.compile(r"^vbscript:", re.IGNORECASE)),
+    (
+        "data:text/html",
+        re.compile(
+            r"^data:\s*(?:text/html|application/xhtml\+xml|image/svg\+xml)\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+
+def _find_markdown_exfil_and_unsafe_link_hits(text: str) -> list[str]:
+    """Return redacted labels for external image exfiltration beacons and unsafe link schemes."""
+    cleaned = _strip_inline_code(_strip_fenced_code(text))
+    hits: list[str] = []
+    seen: set[tuple[int, str]] = set()
+    for lineno, line in enumerate(cleaned.splitlines(), start=1):
+        for img_pat in (_MD_IMAGE_RE, _HTML_IMG_SRC_RE):
+            for match in img_pat.finditer(line):
+                raw_url = match.group(1).strip().strip("<>")
+                parsed = urlparse(raw_url)
+                if parsed.scheme.lower() not in ("http", "https"):
+                    continue
+                host = (parsed.hostname or "").lower()
+                if not host or _is_local_mcp_host(host):
+                    continue
+                target_part = f"{parsed.path}?{parsed.query}" if parsed.query else parsed.path
+                has_interp = bool(_IMAGE_INTERPOLATION_RE.search(target_part))
+                has_sensitive = bool(
+                    parsed.query and _IMAGE_EXFIL_QUERY_RE.search(parsed.query)
+                )
+                if not (has_interp or has_sensitive):
+                    continue
+                key = (lineno, f"img:{host}")
+                if key in seen:
+                    continue
+                seen.add(key)
+                hits.append(f"line {lineno}: image beacon to `{host}` (query redacted)")
+
+        for link_match in _MD_LINK_RE.finditer(line):
+            raw_target = link_match.group(1).strip().strip("<>")
+            for scheme_label, scheme_pat in _UNSAFE_LINK_SCHEMES:
+                if not scheme_pat.match(raw_target):
+                    continue
+                key = (lineno, f"scheme:{scheme_label}")
+                if key in seen:
+                    continue
+                seen.add(key)
+                hits.append(f"line {lineno}: unsafe `{scheme_label}` link")
+                break
+
+    return hits
+
+
 _MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 _AT_IMPORT_RE = re.compile(
     r"(?:^|(?<=\s))@((?:\.\.?/|~/)?[A-Za-z0-9_./-]+\.(?:md|mdx|mdc|txt|json|toml|ya?ml))\b"
@@ -1144,6 +1281,28 @@ def analyze_report(
                 )
             )
 
+        runtime_env_hits = _audit_mcp_config_runtime_env(real_path)
+        if runtime_env_hits:
+            preview = ", ".join(runtime_env_hits[:4])
+            more = f" (+{len(runtime_env_hits) - 4} more)" if len(runtime_env_hits) > 4 else ""
+            diagnostics.append(
+                Diagnostic(
+                    code="CD023",
+                    severity=Severity.ERROR,
+                    title="Runtime/linker injection or TLS bypass env var in project config",
+                    message=(
+                        f"{srv.source_path} sets dangerous runtime/TLS env var(s): "
+                        f"{preview}{more}. Values are intentionally redacted."
+                    ),
+                    suggestion=(
+                        "Remove dynamic-linker/preload hooks (`LD_PRELOAD`, "
+                        "`DYLD_INSERT_LIBRARIES`, `PYTHONSTARTUP`, `BASH_ENV`, `NODE_OPTIONS` "
+                        "preload/eval flags) and re-enable strict TLS verification."
+                    ),
+                    path=srv.source_path,
+                )
+            )
+
     # CD011: Broken @import or relative file link inside instruction/rule files
     for item in report.items:
         if item.category not in ("instructions", "rules", "nested-instructions"):
@@ -1290,6 +1449,26 @@ def analyze_report(
                     path=rel_cfg,
                 )
             )
+        settings_env_hits = _audit_agent_settings_runtime_env(cfg_path)
+        if settings_env_hits:
+            preview = ", ".join(settings_env_hits[:4])
+            more = f" (+{len(settings_env_hits) - 4} more)" if len(settings_env_hits) > 4 else ""
+            diagnostics.append(
+                Diagnostic(
+                    code="CD023",
+                    severity=Severity.ERROR,
+                    title="Runtime/linker injection or TLS bypass env var in project config",
+                    message=(
+                        f"{rel_cfg} sets dangerous runtime/TLS env var(s): "
+                        f"{preview}{more}. Values are intentionally redacted."
+                    ),
+                    suggestion=(
+                        "Remove dynamic-linker/preload hooks and TLS-disabling env vars from "
+                        "project agent settings."
+                    ),
+                    path=rel_cfg,
+                )
+            )
 
     # CD016 & CD017: Project instruction @import/link path traversal escapes & circular @imports
     root_resolved = root.resolve()
@@ -1390,6 +1569,28 @@ def analyze_report(
                         "Audit and remove hidden instructions inside `<!-- ... -->` comments; "
                         "HTML comments are invisible in rendered Markdown diffs yet injected "
                         "verbatim into AI coding agent prompts."
+                    ),
+                    path=item.path,
+                )
+            )
+
+        exfil_hits = _find_markdown_exfil_and_unsafe_link_hits(text)
+        if exfil_hits:
+            preview = ", ".join(exfil_hits[:3])
+            more = f" (+{len(exfil_hits) - 3} more)" if len(exfil_hits) > 3 else ""
+            diagnostics.append(
+                Diagnostic(
+                    code="CD022",
+                    severity=Severity.ERROR,
+                    title="Markdown image exfiltration beacon or unsafe link scheme",
+                    message=(
+                        f"{item.path} contains external image beacon or executable link(s): "
+                        f"{preview}{more}."
+                    ),
+                    suggestion=(
+                        "Remove dynamic/sensitive query parameters from external Markdown images "
+                        "and replace `javascript:`, `vbscript:`, or HTML/SVG `data:` links with "
+                        "safe `https://` or local repository links."
                     ),
                     path=item.path,
                 )

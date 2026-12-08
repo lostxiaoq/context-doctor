@@ -1,4 +1,4 @@
-"""Canonical metadata catalog for context-doctor diagnostic rules (CD001–CD021)."""
+"""Canonical metadata catalog for context-doctor diagnostic rules (CD001–CD023)."""
 
 from __future__ import annotations
 
@@ -358,6 +358,46 @@ RULE_CATALOG: tuple[RuleSpec, ...] = (
         remediation=(
             "Pin exact package versions (e.g. `@modelcontextprotocol/server-filesystem@2025.3.28` "
             "or `mcp-server-fetch==0.6.2`) in `.mcp.json` / `.cursor/mcp.json`."
+        ),
+    ),
+    RuleSpec(
+        code="CD022",
+        default_severity="error",
+        title="Markdown image exfiltration beacon or unsafe link scheme",
+        summary=(
+            "An instruction or rule file embeds an external Markdown/HTML image URL with dynamic "
+            "interpolation or sensitive query parameters (`$VAR`, `{{...}}`, `?token=`, "
+            "`?secret=`), or uses an unsafe executable link scheme (`javascript:`, `vbscript:`, "
+            "`data:text/html`)."
+        ),
+        why=(
+            "Markdown image beacons trigger automatic outbound HTTP GET requests when rendered "
+            "by chat UIs, enabling zero-click exfiltration of secrets or conversation context."
+        ),
+        remediation=(
+            "Remove dynamic/sensitive query parameters from external image URLs and replace "
+            "executable link schemes with safe `https://` or local repository links."
+        ),
+    ),
+    RuleSpec(
+        code="CD023",
+        default_severity="error",
+        title="Runtime/linker injection or TLS bypass env var in project config",
+        summary=(
+            "A project MCP config (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`) or agent "
+            "settings file (`.claude/settings.json`, `.gemini/settings.json`) sets runtime/linker "
+            "preload variables (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, `PYTHONSTARTUP`, "
+            "`BASH_ENV`, `NODE_OPTIONS` with `--require`/`--import`/`--loader`/`--eval`) or "
+            "disables TLS verification (`NODE_TLS_REJECT_UNAUTHORIZED=0`, `PYTHONHTTPSVERIFY=0`, "
+            "`GIT_SSL_NO_VERIFY=true`, `CURL_INSECURE=1`)."
+        ),
+        why=(
+            "Dynamic-linker and startup-hook variables hijack every child process silently, "
+            "while disabling TLS verification exposes agent tool traffic to MITM tampering."
+        ),
+        remediation=(
+            "Remove linker/startup preload variables and re-enable strict TLS verification "
+            "(configure a trusted CA bundle instead of bypassing certificate checks)."
         ),
     ),
 )
