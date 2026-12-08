@@ -1,4 +1,4 @@
-"""Canonical metadata catalog for context-doctor diagnostic rules (CD001–CD019)."""
+"""Canonical metadata catalog for context-doctor diagnostic rules (CD001–CD021)."""
 
 from __future__ import annotations
 
@@ -322,6 +322,42 @@ RULE_CATALOG: tuple[RuleSpec, ...] = (
         remediation=(
             "Audit and remove hidden agent instructions from `<!-- ... -->` blocks; keep all "
             "legitimate rules visible in plain Markdown."
+        ),
+    ),
+    RuleSpec(
+        code="CD020",
+        default_severity="error",
+        title="Cleartext remote HTTP MCP server URL in project config",
+        summary=(
+            "A project-scoped MCP configuration connects to a non-localhost MCP server over "
+            "unencrypted `http://`."
+        ),
+        why=(
+            "Remote MCP traffic carries source code snippets, tool outputs, and authentication "
+            "headers; cleartext `http://` exposes them to passive interception and MITM tampering "
+            "on untrusted networks."
+        ),
+        remediation=(
+            "Use `https://` for all remote MCP endpoints. Reserve plain `http://` strictly for "
+            "local loopback addresses (`localhost`, `127.0.0.1`, `[::1]`)."
+        ),
+    ),
+    RuleSpec(
+        code="CD021",
+        default_severity="warning",
+        title="Unpinned remote package runner in project MCP config",
+        summary=(
+            "A project-scoped MCP server launches via `npx`, `bunx`, `pnpx`, `uvx`, `uv tool run`, "
+            "or `pipx run` without pinning an exact package version."
+        ),
+        why=(
+            "Unpinned or `@latest` remote runners silently fetch and execute arbitrary upstream "
+            "releases on every agent startup, creating a supply-chain rug-pull risk for every "
+            "developer opening the repository."
+        ),
+        remediation=(
+            "Pin exact package versions (e.g. `@modelcontextprotocol/server-filesystem@2025.3.28` "
+            "or `mcp-server-fetch==0.6.2`) in `.mcp.json` / `.cursor/mcp.json`."
         ),
     ),
 )

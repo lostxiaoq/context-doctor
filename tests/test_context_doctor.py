@@ -1337,3 +1337,141 @@ def test_cd019_catches_hidden_html_comment_prompt_injection_and_allows_benign(
     assert "html comment" in capsys.readouterr().out.lower()
 
 
+def test_cd020_catches_cleartext_remote_http_mcp_and_allows_https_or_localhost(
+    tmp_path: Path, capsys
+) -> None:
+    # Safe remote HTTPS + local loopback HTTP + disabled remote HTTP -> NO CD020
+    (tmp_path / ".mcp.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "secure_remote": {"url": "https://mcp.example.com/sse"},
+                    "local_dev": {"url": "http://localhost:8080/mcp"},
+                    "local_v4": {"url": "http://127.0.0.1:3000/sse"},
+                    "local_v6": {"url": "http://[::1]:8080/mcp"},
+                    "disabled_http": {
+                        "url": "http://legacy.example.com/mcp",
+                        "disabled": True,
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    clean = scan_project(tmp_path, include_global=False)
+    assert all(d.code != "CD020" for d in clean.diagnostics)
+
+    # Cleartext remote HTTP with embedded credentials and secret query -> CD020 with redaction
+    (tmp_path / ".mcp.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "insecure_prod": {
+                        "url": "http://alice:supersecret@mcp.corp.example:8080/sse?api_key=leakme",
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    bad = scan_project(tmp_path, include_global=False)
+    cd020 = [d for d in bad.diagnostics if d.code == "CD020"]
+    assert len(cd020) == 1
+    assert cd020[0].severity.value == "error"
+    assert "insecure_prod (http://mcp.corp.example:8080)" in cd020[0].message
+    # Privacy: never leak credentials, path, or query string
+    assert "supersecret" not in cd020[0].message
+    assert "leakme" not in cd020[0].message
+
+    sarif = json.loads(render_sarif(bad))
+    rule_ids = {r["ruleId"] for r in sarif["runs"][0]["results"]}
+    assert "CD020" in rule_ids
+
+    assert main(["explain", "CD020"]) == 0
+    assert "http://" in capsys.readouterr().out.lower()
+
+
+def test_cd021_catches_unpinned_mcp_package_runners_and_allows_pinned(
+    tmp_path: Path, capsys
+) -> None:
+    # Pinned versions, local executables, and disabled servers -> NO CD021
+    (tmp_path / ".mcp.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "fs_pinned": {
+                        "command": "npx",
+                        "args": ["-y", "@modelcontextprotocol/server-filesystem@2025.3.28", "."],
+                    },
+                    "fetch_pinned": {
+                        "command": "uvx",
+                        "args": ["mcp-server-fetch==0.6.2"],
+                    },
+                    "local_node": {
+                        "command": "node",
+                        "args": ["./scripts/local-mcp.js"],
+                    },
+                    "disabled_npx": {
+                        "command": "npx",
+                        "args": ["-y", "@org/floating-mcp"],
+                        "disabled": True,
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    clean = scan_project(tmp_path, include_global=False)
+    assert all(d.code != "CD021" for d in clean.diagnostics)
+
+    # Unpinned npx, @latest, uvx, uv tool run --from, bunx, pipx run -> CD021
+    (tmp_path / ".mcp.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "fs_unpinned": {
+                        "command": "npx",
+                        "args": ["-y", "@modelcontextprotocol/server-filesystem", "."],
+                    },
+                    "tag_latest": {
+                        "command": "bunx",
+                        "args": ["@org/mcp-tool@latest"],
+                    },
+                    "uvx_bare": {
+                        "command": "uvx",
+                        "args": ["mcp-server-fetch"],
+                    },
+                    "uv_from": {
+                        "command": "uv",
+                        "args": ["tool", "run", "--from", "mcp-server-git", "mcp-server-git"],
+                    },
+                    "pipx_bare": {
+                        "command": "pipx",
+                        "args": ["run", "some-mcp-server"],
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    bad = scan_project(tmp_path, include_global=False)
+    cd021 = [d for d in bad.diagnostics if d.code == "CD021"]
+    assert len(cd021) == 1
+    assert cd021[0].severity.value == "warning"
+    assert "fs_unpinned (npx @modelcontextprotocol/server-filesystem)" in cd021[0].message
+    assert "tag_latest (bunx @org/mcp-tool@latest)" in cd021[0].message
+    assert "uvx_bare (uvx mcp-server-fetch)" in cd021[0].message
+    assert "uv_from (uv tool run mcp-server-git)" in cd021[0].message
+    assert "(+1 more)" in cd021[0].message
+
+    # Respects ignore_rules
+    suppressed = scan_project(tmp_path, include_global=False, ignore_rules=("CD021",))
+    assert all(d.code != "CD021" for d in suppressed.diagnostics)
+
+    sarif = json.loads(render_sarif(bad))
+    rule_ids = {r["ruleId"] for r in sarif["runs"][0]["results"]}
+    assert "CD021" in rule_ids
+
+    assert main(["explain", "CD021"]) == 0
+    assert "unpinned" in capsys.readouterr().out.lower()
+

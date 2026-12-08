@@ -95,6 +95,213 @@ def _scan_mcp_config_for_secrets(real_path: Path) -> list[str]:
     return findings
 
 
+_LOCAL_MCP_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
+_FLOATING_NPM_TAGS: frozenset[str] = frozenset(
+    {
+        "latest",
+        "next",
+        "canary",
+        "alpha",
+        "beta",
+        "rc",
+        "nightly",
+        "main",
+        "master",
+        "dev",
+        "head",
+        "*",
+    }
+)
+_PINNED_NPM_VERSION_RE = re.compile(r"^(?:[\^~=>]*)?\d+(?:\.\d+){0,2}(?:[-+][A-Za-z0-9._-]+)?$")
+_PY_EXACT_PIN_RE = re.compile(r"==\s*[0-9A-Za-z][0-9A-Za-z._+-]*$")
+_GIT_SHA_PIN_RE = re.compile(r"@[0-9a-fA-F]{40}(?:\b|$)")
+
+
+def _is_local_mcp_host(hostname: str) -> bool:
+    host = hostname.strip().lower().rstrip(".")
+    return host in _LOCAL_MCP_HOSTS or host.endswith(".localhost") or host.endswith(".local")
+
+
+def _is_local_package_ref(spec: str) -> bool:
+    s = spec.strip()
+    return s.startswith(("./", "../", "/", "file:"))
+
+
+def _is_npm_spec_pinned(spec: str) -> bool:
+    s = spec.strip()
+    if not s or _is_local_package_ref(s):
+        return True
+    if s.startswith("@"):
+        slash = s.find("/")
+        if slash == -1:
+            return False
+        at = s.find("@", slash + 1)
+    else:
+        at = s.find("@")
+    if at == -1:
+        return False
+    version = s[at + 1 :].strip()
+    if not version or version.lower() in _FLOATING_NPM_TAGS:
+        return False
+    return bool(_PINNED_NPM_VERSION_RE.match(version))
+
+
+def _is_py_spec_pinned(spec: str) -> bool:
+    s = spec.strip()
+    if not s or _is_local_package_ref(s):
+        return True
+    return bool(_PY_EXACT_PIN_RE.search(s) or _GIT_SHA_PIN_RE.search(s))
+
+
+def _extract_unpinned_mcp_runner(command: str, args: list[str]) -> str | None:
+    """Return a short label when a stdio MCP command runs an unpinned remote package."""
+    exe = Path(command.strip()).name.lower()
+    for suffix in (".cmd", ".exe", ".bat"):
+        if exe.endswith(suffix):
+            exe = exe[: -len(suffix)]
+            break
+
+    if exe in ("npx", "pnpx", "bunx"):
+        pkg_flags_with_value = {"-p", "--package", "-c", "--call", "--cache", "--userconfig"}
+        explicit_packages: list[str] = []
+        positional: str | None = None
+        i = 0
+        after_ddash = False
+        while i < len(args):
+            tok = args[i].strip()
+            if not tok:
+                i += 1
+                continue
+            if not after_ddash and tok == "--":
+                after_ddash = True
+                i += 1
+                continue
+            if not after_ddash and tok.startswith("-"):
+                if tok.startswith(("--package=", "-p=")):
+                    explicit_packages.append(tok.split("=", 1)[1])
+                elif tok in ("-p", "--package") and i + 1 < len(args):
+                    explicit_packages.append(args[i + 1].strip())
+                    i += 1
+                elif tok in pkg_flags_with_value and i + 1 < len(args):
+                    i += 1
+                i += 1
+                continue
+            positional = tok
+            break
+        targets = explicit_packages if explicit_packages else ([positional] if positional else [])
+        for pkg in targets:
+            if pkg and not _is_npm_spec_pinned(pkg):
+                return f"{exe} {pkg}"
+        return None
+
+    py_label: str | None = None
+    py_args: list[str] = []
+    if exe == "uvx":
+        py_label = "uvx"
+        py_args = args
+    elif exe == "uv" and len(args) >= 2 and args[0] == "tool" and args[1] == "run":
+        py_label = "uv tool run"
+        py_args = args[2:]
+    elif exe == "pipx" and len(args) >= 1 and args[0] == "run":
+        py_label = "pipx run"
+        py_args = args[1:]
+
+    if py_label is None:
+        return None
+
+    value_flags = {
+        "--from",
+        "--spec",
+        "--with",
+        "--python",
+        "-p",
+        "--index-url",
+        "--extra-index-url",
+        "--directory",
+        "--project",
+    }
+    spec_override: str | None = None
+    positional = None
+    i = 0
+    while i < len(py_args):
+        tok = py_args[i].strip()
+        if not tok:
+            i += 1
+            continue
+        if tok == "--":
+            if i + 1 < len(py_args):
+                positional = py_args[i + 1].strip()
+            break
+        if tok.startswith("-"):
+            if tok.startswith(("--from=", "--spec=")):
+                spec_override = tok.split("=", 1)[1]
+            elif tok in ("--from", "--spec") and i + 1 < len(py_args):
+                spec_override = py_args[i + 1].strip()
+                i += 1
+            elif tok in value_flags and i + 1 < len(py_args):
+                i += 1
+            i += 1
+            continue
+        positional = tok
+        break
+
+    target = spec_override or positional
+    if target and not _is_py_spec_pinned(target):
+        return f"{py_label} {target}"
+    return None
+
+
+def _audit_mcp_config_supply_chain(real_path: Path) -> tuple[list[str], list[str]]:
+    """Return (cleartext_http_hits, unpinned_runner_hits) for active servers in an MCP JSON."""
+    try:
+        parsed = json.loads(real_path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        return [], []
+    if not isinstance(parsed, dict):
+        return [], []
+
+    http_hits: list[str] = []
+    runner_hits: list[str] = []
+    for map_key in ("mcpServers", "servers"):
+        servers = parsed.get(map_key)
+        if not isinstance(servers, dict):
+            continue
+        for srv_name, cfg in servers.items():
+            if not isinstance(cfg, dict) or cfg.get("disabled") is True:
+                continue
+
+            url_val = cfg.get("url") or cfg.get("serverUrl") or cfg.get("httpUrl")
+            if isinstance(url_val, str) and url_val.strip():
+                parsed_url = urlparse(url_val.strip())
+                if (
+                    parsed_url.scheme.lower() == "http"
+                    and parsed_url.hostname
+                    and not _is_local_mcp_host(parsed_url.hostname)
+                ):
+                    host_label = parsed_url.hostname
+                    if ":" in host_label:
+                        host_label = f"[{host_label}]"
+                    try:
+                        port_suffix = f":{parsed_url.port}" if parsed_url.port else ""
+                    except ValueError:
+                        port_suffix = ""
+                    http_hits.append(f"{srv_name} (http://{host_label}{port_suffix})")
+
+            cmd_val = cfg.get("command")
+            if isinstance(cmd_val, str) and cmd_val.strip():
+                raw_args = cfg.get("args")
+                str_args = (
+                    [a for a in raw_args if isinstance(a, str)]
+                    if isinstance(raw_args, list)
+                    else []
+                )
+                runner_hit = _extract_unpinned_mcp_runner(cmd_val, str_args)
+                if runner_hit:
+                    runner_hits.append(f"{srv_name} ({runner_hit})")
+
+    return http_hits, runner_hits
+
+
 _MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 _AT_IMPORT_RE = re.compile(
     r"(?:^|(?<=\s))@((?:\.\.?/|~/)?[A-Za-z0-9_./-]+\.(?:md|mdx|mdc|txt|json|toml|ya?ml))\b"
@@ -867,7 +1074,7 @@ def analyze_report(
                 )
             )
 
-    # CD010: Plaintext secrets in project-scoped MCP configs (never scans global home files)
+    # CD010, CD020, CD021: Project-scoped MCP config security & supply-chain audit
     checked_mcp_paths: set[str] = set()
     for srv in report.mcp_servers:
         if srv.scope != "project" or srv.source_path in checked_mcp_paths:
@@ -890,6 +1097,48 @@ def analyze_report(
                     suggestion=(
                         "Replace literal tokens with `${ENV_VAR}` placeholders or move secrets "
                         "to user-global configs, and rotate any committed keys."
+                    ),
+                    path=srv.source_path,
+                )
+            )
+
+        http_hits, runner_hits = _audit_mcp_config_supply_chain(real_path)
+        if http_hits:
+            preview = ", ".join(http_hits[:4])
+            more = f" (+{len(http_hits) - 4} more)" if len(http_hits) > 4 else ""
+            diagnostics.append(
+                Diagnostic(
+                    code="CD020",
+                    severity=Severity.ERROR,
+                    title="Cleartext remote HTTP MCP server URL in project config",
+                    message=(
+                        f"{srv.source_path} connects to remote MCP server(s) over unencrypted "
+                        f"HTTP: {preview}{more}."
+                    ),
+                    suggestion=(
+                        "Switch remote MCP endpoints to `https://` so tool calls, auth headers, "
+                        "and repository context are encrypted in transit (only localhost/loopback "
+                        "endpoints should use plain `http://`)."
+                    ),
+                    path=srv.source_path,
+                )
+            )
+        if runner_hits:
+            preview = ", ".join(runner_hits[:4])
+            more = f" (+{len(runner_hits) - 4} more)" if len(runner_hits) > 4 else ""
+            diagnostics.append(
+                Diagnostic(
+                    code="CD021",
+                    severity=Severity.WARNING,
+                    title="Unpinned remote package runner in project MCP config",
+                    message=(
+                        f"{srv.source_path} launches MCP server(s) with unpinned remote package "
+                        f"spec(s): {preview}{more}."
+                    ),
+                    suggestion=(
+                        "Pin exact package versions (e.g. `@scope/server@1.2.3` for npx/bunx/pnpx "
+                        "or `mcp-server==1.2.3` for uvx/pipx) so every teammate and CI run "
+                        "executes an audited, reproducible MCP server release."
                     ),
                     path=srv.source_path,
                 )
