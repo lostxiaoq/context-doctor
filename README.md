@@ -20,6 +20,20 @@ Every time you open a coding session in Claude Code, Codex, Cursor, Gemini CLI, 
 
 This silently shrinks your usable context window, degrades instruction-following accuracy, and multiplies prompt-cache bills. `context-doctor` gives you an instant X-ray, a health grade, actionable diet fixes, and a CI gate to stop context bloat in PRs.
 
+### Real-World Field Scan (14 Open-Source AI Agent & MCP Repos)
+
+Running `context-doctor scan` offline across 14 popular open-source AI agent & MCP repositories (2026-12) immediately surfaced substantial hidden startup overhead:
+
+| Repository | Always-Loaded Startup Tokens | Key Finding |
+| :--- | :---: | :--- |
+| `deepcoldy/botmux` | **~11,185 tok** | `CLAUDE.md` alone consumes ~11,185 tokens on every session start (`CD001`) |
+| `kirodotdev/KiroCrew` | **~11,029 tok** | `AGENTS.md` ~10,920 tok (`CD001`) + nested `website/AGENTS.md` ~3,268 tok (`CD009`) |
+| `doobidoo/mcp-memory-service` | **~9,846 tok** | `CLAUDE.md` ~7,307 tok (337 lines) on every startup (`CD001`) |
+| `bytebase/dbhub` | **~7,166 tok** | `CLAUDE.md` ~6,632 tok (239 lines) on every startup (`CD001`) |
+| `reticlehq/reticle` | **~3,387 tok** | `AGENTS.md` ~3,299 tok at startup (`CD001` warning) |
+| `liaohch3/claude-tap` | **~3,147 tok** | Clean Grade **A** |
+| `awslabs/cli-agent-orchestrator` | **~402 tok** | Clean Grade **A** (lean root instructions, heavy context deferred to skills) |
+
 ## Features
 
 - **Zero required runtime dependencies** — pure Python 3.10+ stdlib (optional `tiktoken` extra for exact `cl100k_base` BPE counts)
@@ -39,8 +53,11 @@ This silently shrinks your usable context window, degrades instruction-following
 ## Quick Start
 
 ```bash
-# Run directly with uvx (no install needed once published)
-uvx context-doctor
+# Run immediately with zero install via uvx (works today, zero dependencies)
+uvx --from git+https://github.com/lostxiaoq/context-doctor.git context-doctor scan .
+
+# Or install directly from GitHub
+pip install git+https://github.com/lostxiaoq/context-doctor.git
 
 # Audit the current repo + your global user configs (~/.claude, ~/.codex, ~/.cursor, ~/.gemini)
 context-doctor scan . --global
