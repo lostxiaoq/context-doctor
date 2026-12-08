@@ -2,6 +2,18 @@
 
 All notable changes to `context-doctor` are documented in this file.
 
+## [1.3.0] - 2026-12-07
+
+### Added
+- **Instruction `@import` / Link Path-Escape Audit (`CD016`, ERROR)**: Flags project-scoped instruction/rule files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, Cursor `.mdc`) whose `@import` directives (`@~/.ssh/id_rsa`, `@/etc/passwd`, `@../../.env`), Markdown links, or symlinks resolve outside the repository root, while ignoring inline code spans, fenced code blocks, and user-global `~/.claude/CLAUDE.md` files.
+- **Circular `@import` Chain Detection (`CD017`, WARNING)**: Detects self-imports and multi-hop `@file` import cycles across project instruction files (e.g. `CLAUDE.md → docs/a.md → CLAUDE.md`) and reports canonical cycle paths.
+- Registered `CD016` and `CD017` in `context-doctor explain` and SARIF 2.1.0 output.
+
+## [1.2.0] - 2026-12-07
+
+### Added
+- **PR Diff Regression Gate (`context-doctor diff`)**: Added `--fail-on-regression`, `--max-token-delta <N>`, `--output <FILE>`, structured regression fields in JSON output, and graceful exit code `2` on invalid snapshot files.
+
 ## [1.1.0] - 2026-12-07
 
 ### Added

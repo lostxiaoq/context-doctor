@@ -26,7 +26,7 @@ This silently shrinks your usable context window, degrades instruction-following
 - **Multi-harness discovery** — Claude Code, Codex, Cursor (`.mdc` `alwaysApply` & `globs`-aware), Gemini CLI, GitHub Copilot, Windsurf, Cline, and Antigravity
 - **Startup vs. lazy-loaded separation** — distinguishes `SKILL.md` frontmatter (always loaded) from skill bodies (lazy loaded)
 - **Privacy & secret-safe by design** — read-only; never reads or prints MCP `env` values, auth headers, or URL credentials, and flags accidental plaintext API keys in instruction files by line number only (`CD007`)
-- **Actionable diagnostics (`CD001`–`CD015`)** — catches oversized files, MCP server sprawl, duplicate (`CD004`) and drifted cross-harness (`CD013`) `CLAUDE.md`/`AGENTS.md` mirrors, bloated skill descriptions, pasted code blocks, plaintext keys in instructions (`CD007`) and project `.mcp.json` (`CD010`), hidden Unicode / BiDi Trojan Source smuggling (`CD012`), malicious `.claude/settings.json` / `.gemini/settings.json` shell hooks (`CD014`) and wildcard `Bash(*)` / `bypassPermissions` auto-approvals (`CD015`), duplicate cross-harness skills, oversized monorepo nested instructions (`CD009`), and stale/broken `@file` imports & relative links (`CD011`)
+- **Actionable diagnostics (`CD001`–`CD017`)** — catches oversized files, MCP server sprawl, duplicate (`CD004`) and drifted cross-harness (`CD013`) `CLAUDE.md`/`AGENTS.md` mirrors, bloated skill descriptions, pasted code blocks, plaintext keys in instructions (`CD007`) and project `.mcp.json` (`CD010`), hidden Unicode / BiDi Trojan Source smuggling (`CD012`), malicious `.claude/settings.json` / `.gemini/settings.json` shell hooks (`CD014`) and wildcard `Bash(*)` / `bypassPermissions` auto-approvals (`CD015`), escaping `@import` / Markdown links (`CD016`), circular `@import` chains (`CD017`), duplicate cross-harness skills, oversized monorepo nested instructions (`CD009`), and stale/broken `@file` imports & relative links (`CD011`)
 - **Monorepo nested instruction discovery** — bounded, pruned discovery of subdirectory `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` files (tracked as lazy/on-demand context and audited by `CD009`; opt out with `--no-nested`)
 - **Opt-in live MCP probing (`--probe-mcp`) & offline schema measurement (`--mcp-schema`)** — probe both local **stdio** and remote **Streamable HTTP / SSE** MCP servers via JSON-RPC `tools/list` (with `${ENV_VAR}` header expansion & URL redaction) to measure exact schema tokens and surface the heaviest tools per server
 - **Multi-repo workspace leaderboard (`context-doctor workspace`)** — scan all child repositories under a parent workspace directory and rank them by startup token tax, MCP count, and error count (terminal, JSON, or Markdown)
@@ -153,6 +153,8 @@ pytest
 | `CD013` | Warning | Drifted cross-harness instruction mirrors (e.g. `CLAUDE.md` & `AGENTS.md` with 60–99% vocabulary overlap) |
 | `CD014` | Error | High-risk shell hook (`curl \| sh`, reverse shell, credential exfil) in project `.claude/settings.json` or `.gemini/settings.json` |
 | `CD015` | Warning | Overly permissive `bypassPermissions` or wildcard `Bash(*)` / `Bash(rm:*)` auto-approval in project agent settings |
+| `CD016` | Error | Project `@import` directive, Markdown link, or symlink resolving outside the repository root (host-file prompt exfiltration vector) |
+| `CD017` | Warning | Circular `@import` chain across instruction/rule files (self-import or multi-hop cycle) |
 
 ## Python Library API
 

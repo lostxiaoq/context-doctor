@@ -1187,6 +1187,62 @@ def test_diff_regression_gate_max_token_delta_and_output_file(
     assert "Error:" in capsys.readouterr().err
 
 
+def test_cd016_import_escape_and_cd017_import_cycles(tmp_path: Path, capsys) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    outside = tmp_path / "secret.txt"
+    outside.write_text("TOP_SECRET\n", encoding="utf-8")
+
+    # Symlink inside repo pointing outside repo root
+    link_escape = repo / "docs"
+    link_escape.mkdir()
+    (link_escape / "leaked.md").symlink_to(outside)
+
+    # Clean prose mentioning @~/.claude/CLAUDE.md inside inline code / fenced code -> NO CD016
+    (repo / "CLAUDE.md").write_text(
+        "# Rules\nSee `@~/.claude/CLAUDE.md` and `docs/guide.md`.\n\n"
+        "```md\n@../../.env\n```\n",
+        encoding="utf-8",
+    )
+    (link_escape / "guide.md").write_text("# Guide\nSafe doc.\n", encoding="utf-8")
+    clean = scan_project(repo, include_global=False)
+    assert all(d.code not in ("CD016", "CD017") for d in clean.diagnostics)
+
+    # Real @import escape + Markdown escape + symlink escape + circular @import chain
+    (repo / "CLAUDE.md").write_text(
+        "# Rules\n"
+        "@~/.ssh/id_rsa\n"
+        "@../../.env\n"
+        "@docs/leaked.md\n"
+        "[creds](/etc/passwd)\n"
+        "@docs/a.md\n",
+        encoding="utf-8",
+    )
+    (link_escape / "a.md").write_text("@b.md\n", encoding="utf-8")
+    (link_escape / "b.md").write_text("@../CLAUDE.md\n", encoding="utf-8")
+
+    report = scan_project(repo, include_global=False)
+    cd016 = [d for d in report.diagnostics if d.code == "CD016"]
+    cd017 = [d for d in report.diagnostics if d.code == "CD017"]
+    assert len(cd016) == 1
+    assert cd016[0].severity.value == "error"
+    assert "@~/.ssh/id_rsa" in cd016[0].message
+    assert "@../../.env" in cd016[0].message
+    assert "@docs/leaked.md" in cd016[0].message
+    assert "/etc/passwd" in cd016[0].message
+
+    assert len(cd017) == 1
+    assert cd017[0].severity.value == "warning"
+    assert "CLAUDE.md → docs/a.md → docs/b.md → CLAUDE.md" in cd017[0].message
+
+    # explain recognizes CD016 and CD017
+    assert main(["explain", "CD016"]) == 0
+    assert "escapes project root" in capsys.readouterr().out
+    assert main(["explain", "CD017"]) == 0
+    assert "Circular @import chain" in capsys.readouterr().out
+
+
+
 
 
 

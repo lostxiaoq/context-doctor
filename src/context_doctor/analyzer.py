@@ -99,6 +99,8 @@ _MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 _AT_IMPORT_RE = re.compile(
     r"(?:^|(?<=\s))@((?:\.\.?/|~/)?[A-Za-z0-9_./-]+\.(?:md|mdx|mdc|txt|json|toml|ya?ml))\b"
 )
+_AT_ESCAPE_RE = re.compile(r"(?:^|(?<=\s))@((?:~/|/|\.\./)[^\s`\"'<>)]+)")
+_INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 _BIDI_CODEPOINTS: frozenset[int] = frozenset(
     {0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069}
 )
@@ -246,6 +248,157 @@ def _strip_fenced_code(text: str) -> str:
             continue
         out.append("" if in_fence else line)
     return "\n".join(out)
+
+
+def _strip_inline_code(text: str) -> str:
+    """Remove inline backtick spans so prose examples do not trigger import checks."""
+    return _INLINE_CODE_RE.sub("", text)
+
+
+def _resolve_ref_target(ref: str, base_dir: Path, home_path: Path) -> Path:
+    if ref.startswith("~/"):
+        return home_path / ref[2:]
+    p = Path(ref)
+    if p.is_absolute():
+        return p
+    return base_dir / p
+
+
+def _escapes_root(target: Path, root_resolved: Path) -> bool:
+    try:
+        resolved = target.expanduser().resolve()
+    except OSError:
+        return True
+    try:
+        resolved.relative_to(root_resolved)
+        return False
+    except ValueError:
+        return True
+
+
+def _find_escaping_instruction_refs(
+    real_path: Path, root_resolved: Path, home_path: Path
+) -> list[str]:
+    """Return `@import` or Markdown file references that resolve outside `root_resolved`."""
+    try:
+        raw = real_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    cleaned = _strip_inline_code(_strip_fenced_code(raw))
+    base_dir = real_path.parent
+    escapes: list[str] = []
+    seen: set[str] = set()
+
+    for match in _AT_ESCAPE_RE.finditer(cleaned):
+        ref = match.group(1).rstrip(".,;:")
+        label = f"@{ref}"
+        if label in seen:
+            continue
+        target = _resolve_ref_target(ref, base_dir, home_path)
+        if _escapes_root(target, root_resolved):
+            seen.add(label)
+            escapes.append(label)
+
+    for match in _AT_IMPORT_RE.finditer(cleaned):
+        ref = match.group(1)
+        label = f"@{ref}"
+        if label in seen:
+            continue
+        target = _resolve_ref_target(ref, base_dir, home_path)
+        if _escapes_root(target, root_resolved):
+            seen.add(label)
+            escapes.append(label)
+
+    for match in _MD_LINK_RE.finditer(cleaned):
+        raw_target = match.group(1).strip().strip("<>")
+        if not raw_target or raw_target.startswith("#") or raw_target.startswith("//"):
+            continue
+        parsed = urlparse(raw_target)
+        if parsed.scheme or not parsed.path:
+            continue
+        rel_target = parsed.path
+        if rel_target in seen:
+            continue
+        target = _resolve_ref_target(rel_target, base_dir, home_path)
+        if _escapes_root(target, root_resolved):
+            seen.add(rel_target)
+            escapes.append(rel_target)
+
+    return escapes
+
+
+def _extract_in_root_at_imports(
+    real_path: Path, root_resolved: Path, home_path: Path
+) -> list[Path]:
+    """Return resolved in-root files imported via `@file` from `real_path`."""
+    try:
+        raw = real_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    cleaned = _strip_inline_code(_strip_fenced_code(raw))
+    base_dir = real_path.parent
+    targets: list[Path] = []
+    seen: set[Path] = set()
+    for match in _AT_IMPORT_RE.finditer(cleaned):
+        ref = match.group(1)
+        cand = _resolve_ref_target(ref, base_dir, home_path)
+        if not cand.expanduser().is_file():
+            continue
+        try:
+            resolved = cand.expanduser().resolve()
+            resolved.relative_to(root_resolved)
+        except (OSError, ValueError):
+            continue
+        if resolved not in seen:
+            seen.add(resolved)
+            targets.append(resolved)
+    return targets
+
+
+def _find_at_import_cycles(
+    entry_paths: list[Path], root_resolved: Path, home_path: Path
+) -> list[tuple[str, str]]:
+    """Return deduplicated (source_rel_path, cycle_chain_display) for circular `@import` chains."""
+    cycles: list[tuple[str, str]] = []
+    seen_cycles: set[frozenset[Path]] = set()
+    neighbors_cache: dict[Path, list[Path]] = {}
+
+    def _rel(p: Path) -> str:
+        try:
+            return p.relative_to(root_resolved).as_posix()
+        except ValueError:
+            return str(p)
+
+    def _neighbors(p: Path) -> list[Path]:
+        if p not in neighbors_cache:
+            neighbors_cache[p] = _extract_in_root_at_imports(p, root_resolved, home_path)
+        return neighbors_cache[p]
+
+    def _dfs(node: Path, stack: list[Path], on_stack: dict[Path, int]) -> None:
+        for nxt in _neighbors(node):
+            if nxt in on_stack:
+                cycle_nodes = stack[on_stack[nxt] :]
+                key = frozenset(cycle_nodes)
+                if key not in seen_cycles:
+                    seen_cycles.add(key)
+                    chain = " → ".join(_rel(p) for p in [*cycle_nodes, nxt])
+                    cycles.append((_rel(cycle_nodes[0]), chain))
+            elif len(stack) < 16:
+                on_stack[nxt] = len(stack)
+                stack.append(nxt)
+                _dfs(nxt, stack, on_stack)
+                stack.pop()
+                del on_stack[nxt]
+
+    for entry in entry_paths:
+        try:
+            start = entry.resolve()
+            start.relative_to(root_resolved)
+        except (OSError, ValueError):
+            continue
+        _dfs(start, [start], {start: 0})
+
+    return cycles
 
 
 def _find_broken_instruction_refs(real_path: Path, home_path: Path) -> list[str]:
@@ -776,6 +929,56 @@ def analyze_report(
                     path=rel_cfg,
                 )
             )
+
+    # CD016 & CD017: Project instruction @import/link path traversal escapes & circular @imports
+    root_resolved = root.resolve()
+    project_instruction_paths: list[Path] = []
+    for item in report.items:
+        if item.category not in ("instructions", "rules", "nested-instructions"):
+            continue
+        if item.path.startswith("~/") or Path(item.path).is_absolute():
+            continue
+        real_path = _resolve_item_path(item.path, root, home)
+        if real_path.is_file():
+            project_instruction_paths.append(real_path)
+        escaping_refs = _find_escaping_instruction_refs(real_path, root_resolved, home)
+        if escaping_refs:
+            preview = ", ".join(f"`{r}`" for r in escaping_refs[:4])
+            more = f" (+{len(escaping_refs) - 4} more)" if len(escaping_refs) > 4 else ""
+            diagnostics.append(
+                Diagnostic(
+                    code="CD016",
+                    severity=Severity.ERROR,
+                    title="Instruction @import or link escapes project root",
+                    message=(
+                        f"{item.path} references path(s) outside the repository root: "
+                        f"{preview}{more}."
+                    ),
+                    suggestion=(
+                        "Keep project `@import` directives and Markdown links strictly inside "
+                        "the repository root; external `~/`, absolute, or `../` paths can load "
+                        "sensitive host files into the agent prompt."
+                    ),
+                    path=item.path,
+                )
+            )
+
+    for src_rel, cycle_chain in _find_at_import_cycles(
+        project_instruction_paths, root_resolved, home
+    ):
+        diagnostics.append(
+            Diagnostic(
+                code="CD017",
+                severity=Severity.WARNING,
+                title="Circular @import chain in instruction files",
+                message=f"Circular `@import` chain detected: {cycle_chain}.",
+                suggestion=(
+                    "Break the `@import` cycle by extracting shared rules into a leaf file "
+                    "imported by both documents."
+                ),
+                path=src_rel,
+            )
+        )
 
     ignored = frozenset(r.upper() for r in (ignore_rules or ()))
     if ignored:

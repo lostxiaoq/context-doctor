@@ -1,4 +1,4 @@
-"""Canonical metadata catalog for context-doctor diagnostic rules (CD001–CD015)."""
+"""Canonical metadata catalog for context-doctor diagnostic rules (CD001–CD017)."""
 
 from __future__ import annotations
 
@@ -248,6 +248,42 @@ RULE_CATALOG: tuple[RuleSpec, ...] = (
         remediation=(
             "Restrict `permissions.allow` to specific safe commands (e.g. `Bash(pytest:*)`) "
             "and avoid `bypassPermissions` in shared repository configs."
+        ),
+    ),
+    RuleSpec(
+        code="CD016",
+        default_severity="error",
+        title="Instruction @import or link escapes project root",
+        summary=(
+            "A project-scoped instruction or rule file contains an `@import` directive or "
+            "Markdown link resolving outside the repository root (via `../`, `~/`, `/`, or "
+            "an escaping symlink)."
+        ),
+        why=(
+            "Harnesses like Claude Code expand `@file` imports directly into the LLM prompt; "
+            "an untrusted repository referencing `@~/.ssh/id_rsa`, `@~/.aws/credentials`, or "
+            "`@../../.env` can smuggle host secrets into the conversation context."
+        ),
+        remediation=(
+            "Remove external `@import` targets and escaping symlinks from project instruction "
+            "files so all referenced docs remain strictly inside the repository."
+        ),
+    ),
+    RuleSpec(
+        code="CD017",
+        default_severity="warning",
+        title="Circular @import chain in instruction files",
+        summary=(
+            "Two or more instruction/rule files import each other via `@file` directives "
+            "(or a file imports itself), forming a cycle."
+        ),
+        why=(
+            "Circular `@import` chains confuse context loaders, waste traversal depth budget, "
+            "and can cause truncated or duplicated startup instructions across harnesses."
+        ),
+        remediation=(
+            "Extract shared guidance into a standalone leaf file (e.g. `docs/shared-rules.md`) "
+            "and import it downward without cycles."
         ),
     ),
 )
